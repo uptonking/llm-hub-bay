@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -129,6 +130,73 @@ def check_mail_tls_and_dns(domain: str, endpoints: dict[str, dict[str, str]], ma
     return results
 
 
+def check_control_plane(cfg: dict[str, Any], endpoints: dict[str, dict[str, str]]) -> list[tuple[str, bool, str]]:
+    """Verify Headscale node count, Beszel agents, and Woodpecker state on leader."""
+    cname = cfg["cluster"]["name"]
+    leader_ip = endpoints[cfg["cluster"]["leader_node"]]["public_ip"]
+    nodes = set(cfg["nodes"])
+    services = cfg["services"]
+    results: list[tuple[str, bool, str]] = []
+
+    remote_script = (
+        "set -e;"
+        f"if [ -n \"$(docker ps -q -f name='^/{cname}-headscale$')\" ]; then "
+        f"echo '__HS__'; docker exec {cname}-headscale headscale nodes list -o json; "
+        "fi;"
+        f"if [ -f /opt/{cname}/data/beszel-hub/data.db ]; then "
+        f"echo '__BESZEL__'; sqlite3 -separator '|' /opt/{cname}/data/beszel-hub/data.db 'SELECT name, status FROM systems;'; "
+        "fi;"
+        f"if [ -f /opt/{cname}/data/woodpecker/woodpecker.sqlite ]; then "
+        f"echo '__WP_REPOS__'; sqlite3 /opt/{cname}/data/woodpecker/woodpecker.sqlite 'SELECT full_name FROM repos WHERE active = 1;'; "
+        "fi;"
+        "echo '__WP_SHA__';"
+        f"cat /opt/{cname}/state/last-deployed-sha 2>/dev/null || true"
+    )
+    res = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", f"root@{leader_ip}", remote_script],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        return [("control-plane", False, f"ERR ssh leader: {res.stderr.strip()}")]
+
+    sections: dict[str, list[str]] = {}
+    cur_sec = ""
+    for line in res.stdout.splitlines():
+        if line in ("__HS__", "__BESZEL__", "__WP_REPOS__", "__WP_SHA__"):
+            cur_sec = line
+            sections[cur_sec] = []
+        elif cur_sec:
+            sections[cur_sec].append(line)
+
+    if services.get("headscale", {}).get("enabled"):
+        raw_hs = "\n".join(sections.get("__HS__", [])).strip()
+        try:
+            hs_nodes = json.loads(raw_hs or "[]") or []
+            online = [n.get("given_name") or n.get("name") for n in hs_nodes if n.get("online")]
+            results.append(("headscale-mesh", len(online) == len(nodes), f"{len(online)}/{len(nodes)} online"))
+        except Exception as exc:
+            results.append(("headscale-mesh", False, f"ERR {exc}"))
+
+    if services.get("status", {}).get("enabled"):
+        beszel_map = {}
+        for row in sections.get("__BESZEL__", []):
+            if "|" in row:
+                name, status = row.split("|", 1)
+                beszel_map[name] = status
+        missing_or_down = sorted(n for n in nodes if beszel_map.get(n) != "up")
+        ok = not missing_or_down
+        msg = f"{len(nodes) - len(missing_or_down)}/{len(nodes)} up" + (f" (bad={missing_or_down})" if missing_or_down else "")
+        results.append(("beszel-systems", ok, msg))
+
+    if services.get("woodpecker", {}).get("enabled"):
+        repos = [r.strip() for r in sections.get("__WP_REPOS__", []) if r.strip()]
+        sha = "".join(sections.get("__WP_SHA__", [])).strip()
+        sha_ok = bool(re.fullmatch(r"[0-9a-f]{40}", sha))
+        results.append(("woodpecker-ci", bool(repos) and sha_ok, f"active_repos={repos} last_sha={sha[:12] or 'missing'}"))
+
+    return results
+
+
 def check_node(
     node: str,
     cluster_cfg: dict[str, Any],
@@ -202,6 +270,11 @@ def main() -> int:
         for name, ok, msg in mail_results:
             print(f"{'OK  ' if ok else 'FAIL'} {name:12s} {msg}")
             failed = failed or (not ok)
+
+    print("\n=== Control Plane: Headscale, Beszel & Woodpecker Checks ===")
+    for name, ok, msg in check_control_plane(cfg, endpoints):
+        print(f"{'OK  ' if ok else 'FAIL'} {name:14s} {msg}")
+        failed = failed or (not ok)
 
     print("\n=== Node Health, Tailscale Mesh, Firewall & Binding Checks ===")
     with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:

@@ -54,6 +54,11 @@ ensure_allow_net() {
 		if ! printf '%s' "$RESP" | grep -q "\"name\":\"${MAILER_DOMAIN}\""; then
 			jmap_call "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:stalwart:jmap\"],\"methodCalls\":[[\"x:Domain/set\",{\"accountId\":\"d333333\",\"create\":{\"d1\":{\"name\":\"${MAILER_DOMAIN}\",\"isEnabled\":true}}},\"0\"]]}" >/dev/null
 		fi
+		for _ in $(seq 1 15); do
+			sync_certs
+			[ -f /etc/stalwart/certs/tls.crt ] && [ -f /etc/stalwart/certs/tls.key ] && break
+			sleep 2
+		done
 		if [ -f /etc/stalwart/certs/tls.crt ] && [ -f /etc/stalwart/certs/tls.key ]; then
 			CRESP=$(jmap_call '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:Certificate/query",{"accountId":"d333333"},"0"]]}')
 			if ! printf '%s' "$CRESP" | grep -q '"ids":\["[^"]'; then
@@ -69,7 +74,7 @@ ensure_allow_net() {
 	fi
 
 	while true; do
-		sleep 21600
+		sleep 3600
 		sync_certs
 	done
 ) &

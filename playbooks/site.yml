@@ -32,7 +32,15 @@
           or 'caddy' in ansible_run_tags
           or 'caddy_workers' in ansible_run_tags
           or 'apps' in ansible_run_tags
-          or (ansible_run_tags | intersect(services.keys() | list) | length > 0)
+          or 'proxy' in ansible_run_tags
+          or (
+            services | dict2items
+            | selectattr('value.node', 'equalto', inventory_hostname)
+            | selectattr('value.subdomain', 'truthy')
+            | map(attribute='key')
+            | intersect(ansible_run_tags)
+            | length > 0
+          )
         )
       tags: [always]
 
@@ -145,6 +153,12 @@
           tags: [always]
       when: >-
         'all' in ansible_run_tags
-        or (ansible_run_tags | intersect(['caddy', 'caddy_leader', 'caddy_routes', 'data', 'core', 'apps', 'beszel', 'woodpecker', 'headscale']) | length > 0)
-        or (ansible_run_tags | intersect(services.keys() | list) | length > 0)
+        or (ansible_run_tags | intersect(['caddy', 'caddy_leader', 'caddy_routes', 'core', 'apps', 'beszel', 'woodpecker', 'headscale']) | length > 0)
+        or (
+          services | dict2items
+          | selectattr('value.subdomain', 'truthy')
+          | map(attribute='key')
+          | intersect(ansible_run_tags)
+          | length > 0
+        )
       tags: [always]

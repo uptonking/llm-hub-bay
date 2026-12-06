@@ -90,6 +90,45 @@
         docker exec {{ cluster.name }}-postgres bash /docker-entrypoint-initdb.d/01-init-db.sh
       changed_when: false
 
+    - name: Ensure Mail TLS certificate is active on SMTPS port 465
+      when: stack_deploy_name == 'mail'
+      ansible.builtin.shell: |
+        set -euo pipefail
+        "/usr/local/sbin/{{ cluster.name }}-cert-sync"
+        crt="{{ stack_deploy_data }}/config/certs/tls.crt"
+        for _ in {1..15}; do
+          [ -s "$crt" ] && break
+          sleep 2
+          "/usr/local/sbin/{{ cluster.name }}-cert-sync"
+        done
+        [ -s "$crt" ] || { echo "NO_LOCAL_CERT"; exit 0; }
+        fqdn="{{ services.mail.subdomain }}.{{ cluster.domain }}"
+        want_fp="$(openssl x509 -in "$crt" -noout -fingerprint -sha256)"
+        get_fp() {
+          openssl s_client -connect 127.0.0.1:465 -servername "$fqdn" </dev/null 2>/dev/null \
+            | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true
+        }
+        got_fp="$(get_fp)"
+        if [ "$want_fp" != "$got_fp" ]; then
+          sleep 5
+          docker restart "{{ cluster.name }}-mail" >/dev/null
+          for _ in {1..30}; do
+            st="$(docker inspect -f '{% raw %}{{.State.Health.Status}}{% endraw %}' "{{ cluster.name }}-mail" 2>/dev/null || true)"
+            [ "$st" = "healthy" ] && break
+            sleep 2
+          done
+          got_fp="$(get_fp)"
+          if [ "$want_fp" != "$got_fp" ]; then
+            echo "CERT_MISMATCH_AFTER_RESTART want=$want_fp got=$got_fp" >&2
+            exit 1
+          fi
+          echo "RESTARTED_FOR_CERT"
+        fi
+      args:
+        executable: /bin/bash
+      register: stack_deploy_mail_tls
+      changed_when: "'RESTARTED_FOR_CERT' in stack_deploy_mail_tls.stdout"
+
     - name: Mark stack as initialized and enabled for {{ stack_deploy_name }}
       ansible.builtin.file:
         path: "/opt/{{ cluster.name }}/state/{{ stack_deploy_name }}.{{ item }}"

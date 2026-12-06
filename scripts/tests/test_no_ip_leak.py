@@ -70,7 +70,14 @@ def main() -> int:
             if lit in text:
                 raise AssertionError(f"Encrypted secret/IP literal leaked in {rel}")
 
-    print("OK: zero plaintext VPS IP or secret leaks found.")
+    for img_file in (
+        "inventory/group_vars/all/images.yml",
+        ".woodpecker/deploy.yml",
+        ".woodpecker/validate.yml",
+    ):
+        assert "llm-hub-red" not in (ROOT / img_file).read_text(), f"Stale llm-hub-red image ref in {img_file}"
+
+    print("OK: zero plaintext VPS IP, secret, or legacy image leaks found.")
     return 0
 
 

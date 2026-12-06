@@ -2,8 +2,20 @@
 """Map git diff paths to minimal Ansible tags for Woodpecker deployments."""
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+CLUSTER_FILE = ROOT / "inventory/group_vars/all/cluster.yml"
+
+
+def _load_services() -> dict:
+    if not CLUSTER_FILE.exists():
+        return {}
+    return (yaml.safe_load(CLUSTER_FILE.read_text()) or {}).get("services", {})
 
 
 def changed_files(base_ref: str) -> list[str]:
@@ -51,6 +63,7 @@ def select_tags(paths: list[str]) -> str:
         ".gitignore",
         ".sops.yaml",
     )
+    services = _load_services()
     need_all = False
     tags: set[str] = set()
     for path in paths:
@@ -74,7 +87,11 @@ def select_tags(paths: list[str]) -> str:
         elif path.startswith("stacks/"):
             parts = path.split("/")
             if len(parts) >= 2:
-                tags.update({parts[1], "caddy_routes"})
+                svc_name = parts[1]
+                tags.add(svc_name)
+                svc_meta = services.get(svc_name)
+                if svc_meta is None or svc_meta.get("subdomain"):
+                    tags.add("caddy_routes")
         elif path.startswith(skip_triggers):
             continue
         else:
