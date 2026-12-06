@@ -1,0 +1,39 @@
+---
+- name: Render host firewall policy file
+  ansible.builtin.template:
+    src: firewall-policy.env.j2
+    dest: "/etc/{{ cluster.name }}-firewall.env"
+    mode: "0600"
+  notify: Apply firewall
+
+- name: Install firewall reconciliation script
+  ansible.builtin.template:
+    src: firewall.sh.j2
+    dest: "/usr/local/sbin/{{ cluster.name }}-firewall"
+    mode: "0700"
+  notify: Apply firewall
+
+- name: Install firewall systemd unit
+  ansible.builtin.template:
+    src: firewall.service.j2
+    dest: "/etc/systemd/system/{{ cluster.name }}-firewall.service"
+    mode: "0644"
+  notify:
+    - Reload systemd firewall
+    - Apply firewall
+
+- name: Flush firewall handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable firewall service
+  ansible.builtin.systemd:
+    name: "{{ cluster.name }}-firewall.service"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Enable boot recovery service
+  ansible.builtin.systemd:
+    name: "{{ cluster.name }}-recover.service"
+    enabled: true
+    daemon_reload: true

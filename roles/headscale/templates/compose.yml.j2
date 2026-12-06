@@ -1,0 +1,39 @@
+name: {{ cluster.name }}-headscale
+services:
+  headscale:
+    image: {{ images.headscale }}
+    container_name: {{ cluster.name }}-headscale
+    user: "0:0"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: {{ services.headscale.mem_limit }}
+    cpus: "{{ services.headscale.cpus }}"
+    pids_limit: {{ services.headscale.pids_limit }}
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid
+      - /var/run/headscale:size=4m,noexec,nosuid
+    environment:
+      TZ: {{ cluster.timezone }}
+      GOMEMLIMIT: 72MiB
+      GOGC: "50"
+    ports:
+      - "0.0.0.0:{{ cluster.tailscale.headscale_port }}:{{ cluster.tailscale.headscale_port }}/tcp"
+      - "0.0.0.0:{{ cluster.tailscale.stun_port }}:{{ cluster.tailscale.stun_port }}/udp"
+    volumes:
+      - /opt/{{ cluster.name }}/data/headscale:/var/lib/headscale
+      - ./config:/etc/headscale:ro
+      - /opt/{{ cluster.name }}/stacks/caddy/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/{{ services.headscale.subdomain }}.{{ cluster.domain }}:/etc/headscale-certs:ro
+    command: ["serve"]
+    networks:
+      - platform_edge
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+networks:
+  platform_edge:
+    name: platform_edge
+    external: true

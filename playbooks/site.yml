@@ -1,0 +1,150 @@
+---
+- name: Reconcile node base, Tailscale mesh, firewall, data stores, proxies, and apps
+  hosts: cluster_nodes
+  gather_facts: true
+  tasks:
+    - name: Apply host_base when explicitly tagged
+      ansible.builtin.include_role:
+        name: host_base
+        apply:
+          tags: [host_base]
+      tags: [never, host_base]
+
+    - name: Reconcile host firewall
+      ansible.builtin.include_role:
+        name: firewall
+        apply:
+          tags: [always]
+      when: >-
+        'all' in ansible_run_tags
+        or (ansible_run_tags | intersect(['firewall', 'caddy', 'headscale', 'tailscale', 'proxy', 'mail']) | length > 0)
+      tags: [always]
+
+    - name: Reconcile worker Caddy before leader route cutover
+      ansible.builtin.include_role:
+        name: caddy
+        apply:
+          tags: [always]
+      when: >-
+        inventory_hostname != cluster.leader_node
+        and (
+          'all' in ansible_run_tags
+          or 'caddy' in ansible_run_tags
+          or 'caddy_workers' in ansible_run_tags
+          or 'apps' in ansible_run_tags
+          or (ansible_run_tags | intersect(services.keys() | list) | length > 0)
+        )
+      tags: [always]
+
+    - name: Reconcile Headscale control plane on leader
+      ansible.builtin.include_role:
+        name: headscale
+        apply:
+          tags: [always]
+      when: >-
+        inventory_hostname == cluster.leader_node
+        and ('all' in ansible_run_tags or 'headscale' in ansible_run_tags or 'tailscale' in ansible_run_tags)
+      tags: [always]
+
+    - name: Reconcile Tailscale node enrollment when explicitly tagged
+      ansible.builtin.include_role:
+        name: tailscale
+        apply:
+          tags: [tailscale]
+      tags: [never, tailscale]
+
+    - name: Deploy Beszel Hub and Agents
+      ansible.builtin.include_role:
+        name: beszel
+        apply:
+          tags: [always]
+      when: "'all' in ansible_run_tags or 'beszel' in ansible_run_tags or 'status' in ansible_run_tags"
+      tags: [always]
+
+    - name: Deploy data-tier Compose stacks first
+      ansible.builtin.include_role:
+        name: stack_deploy
+        apply:
+          tags: [always]
+      vars:
+        stack_deploy_name: "{{ data_item }}"
+      loop: >-
+        {{
+          services | dict2items
+          | selectattr('value.kind', 'equalto', 'stack')
+          | selectattr('value.tier', 'equalto', 'data')
+          | map(attribute='key') | list
+        }}
+      loop_control:
+        loop_var: data_item
+      when: "'all' in ansible_run_tags or 'data' in ansible_run_tags or data_item in ansible_run_tags"
+      tags: [always]
+
+    - name: Deploy core-tier Compose stacks
+      ansible.builtin.include_role:
+        name: stack_deploy
+        apply:
+          tags: [always]
+      vars:
+        stack_deploy_name: "{{ core_item }}"
+      loop: >-
+        {{
+          services | dict2items
+          | selectattr('value.kind', 'equalto', 'stack')
+          | selectattr('value.tier', 'equalto', 'core')
+          | map(attribute='key') | list
+        }}
+      loop_control:
+        loop_var: core_item
+      when: "'all' in ansible_run_tags or 'core' in ansible_run_tags or 'apps' in ansible_run_tags or core_item in ansible_run_tags"
+      tags: [always]
+
+    - name: Deploy app-tier Compose stacks
+      ansible.builtin.include_role:
+        name: stack_deploy
+        apply:
+          tags: [always]
+      vars:
+        stack_deploy_name: "{{ app_item }}"
+      loop: >-
+        {{
+          services | dict2items
+          | selectattr('value.kind', 'equalto', 'stack')
+          | selectattr('value.tier', 'equalto', 'app')
+          | map(attribute='key') | list
+        }}
+      loop_control:
+        loop_var: app_item
+      when: "'all' in ansible_run_tags or 'apps' in ansible_run_tags or app_item in ansible_run_tags"
+      tags: [always]
+
+    - name: Deploy per-node Hysteria2 and Xray VLESS proxies
+      ansible.builtin.include_role:
+        name: proxy
+        apply:
+          tags: [always]
+      when: "'all' in ansible_run_tags or 'proxy' in ansible_run_tags"
+      tags: [always]
+
+    - name: Deploy Woodpecker Server and Agent on leader
+      ansible.builtin.include_role:
+        name: woodpecker
+        apply:
+          tags: [always]
+      when: "'all' in ansible_run_tags or 'woodpecker' in ansible_run_tags"
+      tags: [always]
+
+- name: Reconcile leader Caddy edge routes after worker health checks pass
+  hosts: leader
+  gather_facts: false
+  tasks:
+    - name: Apply leader Caddy role
+      ansible.builtin.include_role:
+        name: caddy
+        apply:
+          tags: [always]
+      when: >-
+        'all' in ansible_run_tags
+        or (ansible_run_tags | intersect(['caddy', 'caddy_leader', 'caddy_routes', 'data', 'core', 'apps', 'beszel', 'woodpecker', 'headscale']) | length > 0)
+        or (ansible_run_tags | intersect(services.keys() | list) | length > 0)
+      tags: [always]

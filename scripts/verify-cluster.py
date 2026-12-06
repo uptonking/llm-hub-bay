@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Verify live public HTTPS endpoints, Headscale, OIDC flows, Mail TLS/DNS, Tailscale mesh, and bindings."""
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from sops_io import load_cluster_and_endpoints
+
+UA_HEADER = {"User-Agent": "curl/8.16.0"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+def check_https(name: str, url: str) -> tuple[str, bool, str]:
+    t0 = time.monotonic()
+    req = urllib.request.Request(url, method="GET", headers=UA_HEADER)
+    opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
+    try:
+        with opener.open(req, timeout=10) as resp:
+            code = resp.getcode()
+            return name, 200 <= code < 400, f"HTTP {code} ({time.monotonic() - t0:.2f}s) {url}"
+    except urllib.error.HTTPError as exc:
+        return name, 200 <= exc.code < 400, f"HTTP {exc.code} ({time.monotonic() - t0:.2f}s) {url}"
+    except Exception as exc:
+        return name, False, f"ERR {exc} {url}"
+
+
+def _fetch_text(url: str, follow_redirects: bool = True) -> tuple[int, dict[str, str], str]:
+    req = urllib.request.Request(url, method="GET", headers=UA_HEADER)
+    opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler() if follow_redirects else _NoRedirect())
+    try:
+        with opener.open(req, timeout=10) as resp:
+            return resp.getcode(), {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read().decode("utf-8", errors="replace")
+
+
+def check_oidc_integrations(domain: str, services: dict[str, Any]) -> list[tuple[str, bool, str]]:
+    results: list[tuple[str, bool, str]] = []
+    auther_svc = services.get("auther", {})
+    if not auther_svc.get("enabled"):
+        return results
+
+    auther_base = f"https://{auther_svc['subdomain']}.{domain}"
+    try:
+        code, _, body = _fetch_text(f"{auther_base}/.well-known/openid-configuration")
+        issuer = json.loads(body).get("issuer") if code == 200 else None
+        results.append(("auther-oidc", code == 200 and issuer == auther_base, f"HTTP {code} issuer={issuer}"))
+    except Exception as exc:
+        results.append(("auther-oidc", False, f"ERR {exc}"))
+
+    for sname, path, expected_sub in (
+        ("filer", "/api/auth/oidc/login", None),
+        ("outline", "/auth/oidc", None),
+    ):
+        svc = services.get(sname, {})
+        if svc.get("enabled"):
+            try:
+                code, hdrs, _ = _fetch_text(f"https://{svc['subdomain']}.{domain}{path}", follow_redirects=False)
+                loc = hdrs.get("location", "")
+                ok = 300 <= code < 400 and (loc.startswith(f"{auther_base}/") or "auther" in loc)
+                results.append((f"{sname}-oidc", ok, f"HTTP {code} location={loc[:80]}"))
+            except Exception as exc:
+                results.append((f"{sname}-oidc", False, f"ERR {exc}"))
+
+    gtea_svc = services.get("gtea", {})
+    if gtea_svc.get("enabled"):
+        try:
+            code, _, body = _fetch_text(f"https://{gtea_svc['subdomain']}.{domain}/user/login")
+            results.append(("gtea-oidc", code == 200 and "auther" in body, f"HTTP {code} has_auther={'auther' in body}"))
+        except Exception as exc:
+            results.append(("gtea-oidc", False, f"ERR {exc}"))
+    return results
+
+
+def _doh_lookup(name: str, rtype: str) -> list[str]:
+    q = urllib.parse.urlencode({"name": name, "type": rtype})
+    req = urllib.request.Request(f"https://1.1.1.1/dns-query?{q}", method="GET", headers={**UA_HEADER, "Accept": "application/dns-json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return [str(ans.get("data", "")) for ans in json.loads(resp.read().decode("utf-8")).get("Answer", [])]
+
+
+def check_mail_tls_and_dns(domain: str, endpoints: dict[str, dict[str, str]], mail_svc: dict[str, Any]) -> list[tuple[str, bool, str]]:
+    if not mail_svc.get("enabled"):
+        return []
+    results: list[tuple[str, bool, str]] = []
+    mail_fqdn = f"{mail_svc['subdomain']}.{domain}"
+    mail_ip = endpoints[mail_svc["node"]]["public_ip"]
+
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((mail_ip, 465), timeout=10) as sock:
+            with ctx.wrap_socket(sock, server_hostname=mail_fqdn) as ssock:
+                cert = ssock.getpeercert() or {}
+        results.append(("mail-tls-465", True, f"{mail_ip}:465 cert verified notAfter={cert.get('notAfter')}"))
+    except Exception as exc:
+        results.append(("mail-tls-465", False, f"ERR {mail_ip}:465 {exc}"))
+
+    dns_checks: list[tuple[str, str, str, str]] = [
+        ("dns-mx", domain, "MX", mail_fqdn),
+        ("dns-spf", domain, "TXT", f"ip4:{mail_ip}"),
+        ("dns-dmarc", f"_dmarc.{domain}", "TXT", "v=DMARC1"),
+    ]
+    for i, rec in enumerate(mail_svc.get("dkim_records", []), start=1):
+        dns_checks.append((f"dns-dkim-{i}", f"{rec['selector']}.{domain}", "TXT", "v=DKIM1"))
+
+    for label, qname, qtype, needle in dns_checks:
+        try:
+            normalized = [a.replace('" "', "").strip('"') for a in _doh_lookup(qname, qtype)]
+            ok = any(needle in entry for entry in normalized)
+            if label == "dns-spf":
+                ok = any("v=spf1" in entry and f"ip4:{mail_ip}" in entry for entry in normalized)
+            results.append((label, ok, f"{qtype} {qname} -> {len(normalized)} record(s)"))
+        except Exception as exc:
+            results.append((label, False, f"ERR {qtype} {qname}: {exc}"))
+    return results
+
+
+def check_node(
+    node: str,
+    cluster_cfg: dict[str, Any],
+    endpoint: dict[str, str],
+    restricted_ports: list[tuple[str, int]],
+) -> tuple[str, bool, str]:
+    cname = cluster_cfg["cluster"]["name"]
+    chain = f"{cluster_cfg['cluster']['chain_prefix']}_EDGE"
+    ts_if = cluster_cfg["cluster"]["tailscale"]["interface"]
+    ip = endpoint["public_ip"]
+    ts_ip = endpoint["tailscale_ip"]
+    port_checks = " ".join(
+        f"ss -tlnH '( sport = :{p} )' | awk '{{print $4}}' | grep -vE '^{ts_ip.replace('.', r'\.')}:{p}$|^127\\.' && {{ echo 'EXPOSED_PORT:{s}:{p}'; exit 1; }} || true;"
+        for s, p in restricted_ports
+    )
+    script = (
+        "set -e;"
+        f"ip link show {ts_if} >/dev/null;"
+        "tailscale status --json | jq -e '.BackendState == \"Running\"' >/dev/null;"
+        "ufw status | grep -q 'Status: active';"
+        f"iptables -nL {chain} >/dev/null;"
+        f"bad=$(docker ps -a --filter 'name={cname}-' --format '{{{{.Names}}}}={{{{.Status}}}}' | grep -iE 'unhealthy|restarting|exited|dead' || true);"
+        "[ -z \"$bad\" ] || { echo \"BAD_CONTAINERS:$bad\"; exit 1; };"
+        "df_pct=$(df -P / | awk 'NR==2 {gsub(\"%\",\"\",$5); print $5}');"
+        "[ \"$df_pct\" -lt 85 ] || { echo \"HIGH_DISK:${df_pct}%\"; exit 1; };"
+        f"{port_checks}"
+        f"cnt=$(docker ps -q --filter 'name={cname}-' | wc -l | tr -d ' ');"
+        "echo \"containers=${cnt} disk=${df_pct}%\""
+    )
+    res = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", f"root@{ip}", script], capture_output=True, text=True, check=False)
+    return node, res.returncode == 0, (res.stdout + " " + res.stderr).strip()
+
+
+def main() -> int:
+    cfg, endpoints = load_cluster_and_endpoints()
+    domain = cfg["cluster"]["domain"]
+    nodes: dict[str, dict[str, Any]] = cfg["nodes"]
+    services: dict[str, dict[str, Any]] = cfg["services"]
+
+    http_targets: list[tuple[str, str]] = []
+    node_restricted: dict[str, list[tuple[str, int]]] = {n: [] for n in nodes}
+    for sname, svc in services.items():
+        if not svc.get("enabled"):
+            continue
+        if svc.get("subdomain"):
+            path = svc.get("health_path") or "/"
+            if sname == "auther":
+                path = "/api/health"
+            port_part = f":{svc['port']}" if svc.get("exposure") == "direct_only" else ""
+            http_targets.append((sname, f"https://{svc['subdomain']}.{domain}{port_part}{path}"))
+        if svc.get("exposure") == "internal_ts":
+            node_restricted[svc["node"]].append((sname, int(svc["port"])))
+        if svc["node"] != cfg["cluster"]["leader_node"] and svc.get("exposure") in ("leader_proxy", "direct_and_proxy"):
+            node_restricted[svc["node"]].append(("caddy-worker", int(cfg["cluster"]["worker_http_port"])))
+
+    failed = False
+    print("=== Public HTTPS & Headscale Health Checks ===")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for name, ok, msg in pool.map(lambda item: check_https(*item), http_targets):
+            print(f"{'OK  ' if ok else 'FAIL'} {name:12s} {msg}")
+            failed = failed or (not ok)
+
+    print("\n=== OIDC & Auth Integration Checks ===")
+    for name, ok, msg in check_oidc_integrations(domain, services):
+        print(f"{'OK  ' if ok else 'FAIL'} {name:12s} {msg}")
+        failed = failed or (not ok)
+
+    mail_results = check_mail_tls_and_dns(domain, endpoints, services.get("mail", {}))
+    if mail_results:
+        print("\n=== Mail TLS & Public DNS Checks ===")
+        for name, ok, msg in mail_results:
+            print(f"{'OK  ' if ok else 'FAIL'} {name:12s} {msg}")
+            failed = failed or (not ok)
+
+    print("\n=== Node Health, Tailscale Mesh, Firewall & Binding Checks ===")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+        futs = [pool.submit(check_node, n, cfg, endpoints[n], node_restricted[n]) for n in nodes]
+        for fut in futs:
+            name, ok, msg = fut.result()
+            print(f"{'OK  ' if ok else 'FAIL'} {name:12s} {msg}")
+            failed = failed or (not ok)
+
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

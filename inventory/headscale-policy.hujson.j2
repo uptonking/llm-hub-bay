@@ -1,0 +1,38 @@
+{
+  "tagOwners": {
+    "tag:{{ cluster.tailscale.user }}-leader": ["{{ cluster.tailscale.user }}@"],
+    "tag:{{ cluster.tailscale.user }}-worker": ["{{ cluster.tailscale.user }}@"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:{{ cluster.tailscale.user }}-leader"],
+      "dst": [
+        "tag:{{ cluster.tailscale.user }}-leader:*",
+        "tag:{{ cluster.tailscale.user }}-worker:*"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": ["tag:{{ cluster.tailscale.user }}-worker"],
+      "dst": [
+        "tag:{{ cluster.tailscale.user }}-leader:{{ services.status.port }}",
+        "tag:{{ cluster.tailscale.user }}-leader:{{ cluster.tailscale.headscale_port }}",
+{% for sname, svc in services.items() %}
+{% if svc.enabled and svc.exposure == 'internal_ts' %}
+        "tag:{{ cluster.tailscale.user }}-worker:{{ svc.port }}",
+{% endif %}
+{% endfor %}
+        "tag:{{ cluster.tailscale.user }}-worker:{{ cluster.worker_http_port }}"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": ["{{ cluster.tailscale.user }}@"],
+      "dst": [
+        "tag:{{ cluster.tailscale.user }}-leader:*",
+        "tag:{{ cluster.tailscale.user }}-worker:*"
+      ]
+    }
+  ]
+}

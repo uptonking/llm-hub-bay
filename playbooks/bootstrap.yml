@@ -1,0 +1,52 @@
+---
+- name: Bootstrap OS baseline and firewall over public SSH
+  hosts: cluster_nodes
+  gather_facts: true
+  roles:
+    - role: host_base
+      tags: [host_base, bootstrap]
+    - role: firewall
+      tags: [firewall, bootstrap]
+
+- name: Bootstrap leader Caddy and self-hosted Headscale control plane
+  hosts: leader
+  gather_facts: false
+  roles:
+    - role: caddy
+      tags: [caddy, headscale, bootstrap]
+    - role: headscale
+      tags: [headscale, bootstrap]
+
+- name: Enroll all cluster nodes into Headscale/Tailscale mesh
+  hosts: cluster_nodes
+  gather_facts: true
+  roles:
+    - role: tailscale
+      tags: [tailscale, bootstrap]
+
+- name: Persist discovered Tailscale IPs into SOPS-encrypted nodes.sops.yml
+  hosts: local
+  gather_facts: false
+  tags: [tailscale, bootstrap]
+  tasks:
+    - name: Collect discovered Tailscale IPs from cluster nodes
+      ansible.builtin.set_fact:
+        discovered_ts_map: >-
+          {{
+            dict(
+              groups['cluster_nodes'] | zip(
+                groups['cluster_nodes'] | map('extract', hostvars, 'tailscale_discovered_ip') | list
+              )
+            )
+          }}
+
+    - name: Update nodes.sops.yml with discovered Tailscale IPs
+      ansible.builtin.command:
+        cmd: "{{ ansible_playbook_python }} {{ playbook_dir }}/../scripts/save-tailscale-ips.py"
+        stdin: "{{ discovered_ts_map | to_json }}"
+      register: ts_save_res
+      changed_when: "'UPDATED' in ts_save_res.stdout"
+
+    - name: Print Tailscale IP persistence status
+      ansible.builtin.debug:
+        var: ts_save_res.stdout_lines

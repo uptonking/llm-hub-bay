@@ -1,0 +1,38 @@
+name: {{ cluster.name }}-proxy-hy2
+services:
+  hy2:
+    image: {{ images.hysteria }}
+    container_name: {{ cluster.name }}-proxy-hy2
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    mem_limit: {{ '112m' if proxy_node.low_resource_profile | default(false) else '192m' }}
+    cpus: {{ '0.45' if proxy_node.low_resource_profile | default(false) else '0.70' }}
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    network_mode: host
+    environment:
+      HYSTERIA_DISABLE_UPDATE_CHECK: "true"
+      HYSTERIA_LOG_LEVEL: warn
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: "{{ '84MiB' if proxy_node.low_resource_profile | default(false) else '144MiB' }}"
+      GOGC: "50"
+      QUIC_GO_DISABLE_GSO: "true"
+    volumes:
+      - ./config.yaml:/etc/hysteria/config.yaml:ro
+      - /opt/{{ cluster.name }}/stacks/caddy/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/{{ proxy_fqdn }}:/etc/hysteria/certs:ro
+    command: ["server", "-c", "/etc/hysteria/config.yaml"]
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x hysteria >/dev/null && awk '$$2 ~ /:{{ '%04X' % (cluster.proxy_defaults.hy2_port | int) }}$$/ {ok=1} END {exit !ok}' /proc/net/udp /proc/net/udp6"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

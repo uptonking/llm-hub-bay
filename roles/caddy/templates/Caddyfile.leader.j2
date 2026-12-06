@@ -1,0 +1,99 @@
+{
+	email {{ cluster.acme_email }}
+	log {
+		level WARN
+		format json
+	}
+	servers {
+		protocols h1 h2
+		trusted_proxies static {{ cloudflare_ipv4_ranges | join(' ') }} {{ cloudflare_ipv6_ranges | join(' ') }}
+		trusted_proxies_strict
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+(common_proxy) {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}
+
+(http01_acme) {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+}
+
+(forward_verified_client_ip) {
+	header_up CF-Connecting-IP {client_ip}
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Real-IP {client_ip}
+}
+
+http://:8081 {
+	respond "Welcome" 200
+}
+
+{% if nodes[cluster.leader_node].proxies.hy2 | default(false) %}
+{{ nodes[cluster.leader_node].proxy_name }}.{{ cluster.domain }} {
+	import http01_acme
+	respond "OK" 200
+}
+{% endif %}
+
+{% if services.headscale.enabled %}
+{{ services.headscale.subdomain }}.{{ cluster.domain }} {
+	import http01_acme
+	respond "OK" 200
+}
+{% endif %}
+
+{% for sname, svc in services.items() %}
+{% if svc.enabled and svc.subdomain and svc.exposure in ['leader_local', 'leader_proxy'] %}
+{% set target_ts = node_endpoints[svc.node].tailscale_ip | default('PENDING') %}
+{% if svc.node == cluster.leader_node or not target_ts.startswith('PENDING_') %}
+{{ svc.subdomain }}.{{ cluster.domain }} {
+	import http01_acme
+	import common_proxy
+{% if svc.caddy is defined and svc.caddy.noslash_rewrites is defined %}
+	@api_noslash path {{ svc.caddy.noslash_rewrites | join(' ') }}
+	rewrite @api_noslash {http.request.uri.path}/
+{% endif %}
+{% if svc.node == cluster.leader_node %}
+	reverse_proxy {{ svc.upstream_host | default(sname) }}:{{ svc.port }} {
+		flush_interval -1
+		import forward_verified_client_ip
+	}
+{% else %}
+	reverse_proxy http://{{ target_ts }}:{{ cluster.worker_http_port }} {
+		flush_interval -1
+		transport http {
+			keepalive 90s
+			keepalive_idle_conns 32
+		}
+		header_up Host {host}
+		import forward_verified_client_ip
+{% if svc.health_path %}
+		health_uri {{ svc.health_path }}
+		health_interval 15s
+		health_timeout 5s
+		health_headers {
+			Host {{ svc.subdomain }}.{{ cluster.domain }}
+		}
+{% endif %}
+	}
+{% endif %}
+	handle_errors {
+		@upstream_down expression `{http.error.status_code} >= 500`
+		respond @upstream_down "{{ sname }} unavailable" 503
+	}
+}
+
+{% endif %}
+{% endif %}
+{% endfor %}

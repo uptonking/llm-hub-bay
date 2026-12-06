@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync renewed Caddy TLS certs to Hysteria2, Headscale, and Mail for {{ cluster.name }}
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Nice=15
+ExecStart=/usr/local/sbin/{{ cluster.name }}-cert-sync
+
+[Install]
+WantedBy=multi-user.target

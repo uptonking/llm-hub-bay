@@ -1,0 +1,18 @@
+when:
+  - event: pull_request
+
+labels:
+  hostname: bayleader
+
+steps:
+  - name: validate
+    image: ghcr.io/uptonking/llm-hub-red-runner:latest@sha256:299e4d6b6051440aca427db6b0844dc50ad915a839ac26b0781f08673a5729d5
+    environment:
+      ANSIBLE_FORCE_COLOR: "1"
+    commands:
+      - chmod 0755 . inventory/hosts.py
+      - export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+      - chmod +x scripts/tests/*.sh
+      - ./scripts/tests/check-code-size.sh </dev/null
+      - ansible-playbook --syntax-check playbooks/bootstrap.yml playbooks/site.yml playbooks/recover.yml playbooks/clash-local.yml </dev/null
+      - ./scripts/tests/run-all.sh --ci </dev/null

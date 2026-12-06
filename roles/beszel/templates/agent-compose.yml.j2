@@ -1,0 +1,40 @@
+name: {{ cluster.name }}-beszel-agent
+services:
+  beszel-agent:
+    image: {{ images.beszel_agent }}
+    container_name: {{ cluster.name }}-beszel-agent
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: {{ '48m' if nodes[inventory_hostname].low_resource_profile | default(false) else '64m' }}
+    cpus: "0.20"
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:unconfined
+    network_mode: host
+    environment:
+      LISTEN: 127.0.0.1:45876
+      DISABLE_SSH: "true"
+      HUB_URL: http://{{ node_endpoints[cluster.leader_node].tailscale_ip }}:{{ services.status.port }}
+      KEY_FILE: /run/secrets/beszel_key
+      TOKEN_FILE: /run/secrets/beszel_token
+      DATA_DIR: /var/lib/beszel-agent
+      SYSTEM_NAME: {{ inventory_hostname }}
+      DOCKER_HOST: unix:///var/run/docker.sock
+      SKIP_SYSTEMD: "false"
+      SERVICE_PATTERNS: {{ cluster.name }}-*,tailscaled.service,docker.service,ssh.service
+      GOMEMLIMIT: {{ '36MiB' if nodes[inventory_hostname].low_resource_profile | default(false) else '48MiB' }}
+    volumes:
+      - ./data:/var/lib/beszel-agent
+      - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
+      - /run/systemd/private:/run/systemd/private:ro
+      - ./secrets/key:/run/secrets/beszel_key:ro
+      - ./secrets/token:/run/secrets/beszel_token:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 10s

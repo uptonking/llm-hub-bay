@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply {{ cluster.name }} UFW, DOCKER-USER, Tailscale NAT/MSS, and Hysteria2 NAT rules
+After=network-online.target docker.service
+Before={{ cluster.name }}-recover.service
+Requires=docker.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/{{ cluster.name }}-firewall
+
+[Install]
+WantedBy=multi-user.target

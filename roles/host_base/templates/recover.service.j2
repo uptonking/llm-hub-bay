@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover {{ cluster.name }} Docker Compose stacks without image pulls
+After=network-online.target tailscaled.service {{ cluster.name }}-firewall.service docker.service
+Requires=docker.service {{ cluster.name }}-firewall.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/local/sbin/{{ cluster.name }}-recover
+
+[Install]
+WantedBy=multi-user.target

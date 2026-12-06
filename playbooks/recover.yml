@@ -1,0 +1,12 @@
+---
+- name: Run offline local boot recovery across cluster nodes
+  hosts: cluster_nodes
+  gather_facts: false
+  tasks:
+    - name: Run firewall reconciliation for {{ cluster.name }}
+      ansible.builtin.command: "/usr/local/sbin/{{ cluster.name }}-firewall"
+      changed_when: false
+
+    - name: Run offline local boot recovery for {{ cluster.name }}
+      ansible.builtin.command: "/usr/local/sbin/{{ cluster.name }}-recover"
+      changed_when: false

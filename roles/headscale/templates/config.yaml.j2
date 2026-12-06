@@ -1,0 +1,66 @@
+server_url: https://{{ services.headscale.subdomain }}.{{ cluster.domain }}:{{ cluster.tailscale.headscale_port }}
+listen_addr: 0.0.0.0:{{ cluster.tailscale.headscale_port }}
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+grpc_allow_insecure: false
+
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+
+prefixes:
+  v4: {{ cluster.tailscale.cidr_v4 }}
+  v6: {{ cluster.tailscale.cidr_v6 }}
+  allocation: sequential
+
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: "{{ cluster.tailscale.user }}"
+    region_name: "{{ cluster.name }} Embedded DERP"
+    verify_clients: true
+    stun_listen_addr: "0.0.0.0:{{ cluster.tailscale.stun_port }}"
+    private_key_path: /var/lib/headscale/derp_server_private.key
+    automatically_add_embedded_derp_region: true
+    ipv4: {{ node_endpoints[cluster.leader_node].public_ip }}
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  paths: []
+  auto_update_enabled: true
+  update_frequency: 24h
+
+disable_check_updates: true
+
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+    wal_autocheckpoint: 1000
+
+tls_cert_path: /etc/headscale-certs/{{ services.headscale.subdomain }}.{{ cluster.domain }}.crt
+tls_key_path: /etc/headscale-certs/{{ services.headscale.subdomain }}.{{ cluster.domain }}.key
+
+log:
+  level: warn
+  format: text
+
+policy:
+  mode: database
+
+dns:
+  magic_dns: true
+  base_domain: {{ cluster.tailscale.base_domain }}
+  override_local_dns: false
+  nameservers:
+    global:
+      - 1.1.1.1
+      - 8.8.8.8
+
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+
+logtail:
+  enabled: false
+taildrop:
+  enabled: false

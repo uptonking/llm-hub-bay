@@ -1,0 +1,96 @@
+---
+- name: Set Headscale FQDN and certificate path facts
+  when: inventory_hostname == cluster.leader_node and services.headscale.enabled
+  ansible.builtin.set_fact:
+    headscale_fqdn: "{{ services.headscale.subdomain }}.{{ cluster.domain }}"
+    headscale_cert_dir: "/opt/{{ cluster.name }}/stacks/caddy/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory"
+
+- name: Deploy Headscale control plane on leader
+  when: inventory_hostname == cluster.leader_node and services.headscale.enabled
+  block:
+    - name: Wait for Caddy HTTP-01 certificate for {{ headscale_fqdn }}
+      ansible.builtin.wait_for:
+        path: "{{ headscale_cert_dir }}/{{ headscale_fqdn }}/{{ headscale_fqdn }}.crt"
+        timeout: 120
+
+    - name: Ensure headscale stack and data directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "/opt/{{ cluster.name }}/stacks/headscale"
+        - "/opt/{{ cluster.name }}/stacks/headscale/config"
+        - "/opt/{{ cluster.name }}/data/headscale"
+
+    - name: Render headscale config.yaml
+      ansible.builtin.template:
+        src: config.yaml.j2
+        dest: "/opt/{{ cluster.name }}/stacks/headscale/config/config.yaml"
+        mode: "0644"
+      register: headscale_cfg
+
+    - name: Render headscale policy.hujson
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../inventory/headscale-policy.hujson.j2"
+        dest: "/opt/{{ cluster.name }}/stacks/headscale/config/policy.hujson"
+        mode: "0644"
+      register: headscale_policy
+
+    - name: Render headscale compose.yml
+      ansible.builtin.template:
+        src: compose.yml.j2
+        dest: "/opt/{{ cluster.name }}/stacks/headscale/compose.yml"
+        mode: "0644"
+
+    - name: Write headscale state_paths.txt
+      ansible.builtin.copy:
+        dest: "/opt/{{ cluster.name }}/stacks/headscale/state_paths.txt"
+        mode: "0644"
+        content: "{{ services.headscale.state_paths | join('\n') }}\n"
+
+    - name: Start or update headscale Compose project
+      community.docker.docker_compose_v2:
+        project_src: "/opt/{{ cluster.name }}/stacks/headscale"
+        state: present
+        pull: policy
+        wait: true
+        wait_timeout: 90
+        recreate: "{{ 'always' if headscale_cfg.changed else 'auto' }}"
+        remove_orphans: true
+
+    - name: Ensure Headscale user exists and capture ID for {{ cluster.tailscale.user }}
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cname="{{ cluster.name }}-headscale"
+        uname="{{ cluster.tailscale.user }}"
+        uid="$(docker exec "$cname" headscale users list -n "$uname" -o json | jq -r '(. // [])[0].id // empty')"
+        if [[ -z "$uid" ]]; then
+          docker exec "$cname" headscale users create "$uname" >/dev/null
+          uid="$(docker exec "$cname" headscale users list -n "$uname" -o json | jq -er '(. // [])[0].id')"
+        fi
+        printf '%s\n' "$uid"
+      args:
+        executable: /bin/bash
+      register: headscale_user_cmd
+      changed_when: false
+
+    - name: Set headscale_user_id fact
+      ansible.builtin.set_fact:
+        headscale_user_id: "{{ headscale_user_cmd.stdout | trim }}"
+
+    - name: Apply Headscale ACL policy from policy.hujson
+      ansible.builtin.command: >-
+        docker exec {{ cluster.name }}-headscale headscale policy set -f /etc/headscale/policy.hujson
+      changed_when: headscale_policy.changed
+
+    - name: Mark headscale initialized and enabled
+      ansible.builtin.file:
+        path: "/opt/{{ cluster.name }}/state/headscale.{{ item }}"
+        state: touch
+        mode: "0600"
+        modification_time: preserve
+        access_time: preserve
+      loop:
+        - initialized
+        - enabled

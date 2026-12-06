@@ -1,0 +1,7 @@
+{
+  "@type": "RocksDb",
+  "path": "/var/lib/stalwart/data",
+  "blobSize": 65536,
+  "bufferSize": 16777216,
+  "cacheSize": 16777216
+}

@@ -1,0 +1,80 @@
+---
+- name: Install Tailscale apt signing key
+  ansible.builtin.get_url:
+    url: "https://pkgs.tailscale.com/stable/debian/{{ ansible_distribution_release }}.noarmor.gpg"
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    mode: "0644"
+
+- name: Configure Tailscale apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/tailscale.list
+    mode: "0644"
+    content: |
+      deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian {{ ansible_distribution_release }} main
+  register: tailscale_repo
+
+- name: Install Tailscale client package
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: "{{ tailscale_repo.changed }}"
+
+- name: Ensure tailscaled service is enabled and started
+  ansible.builtin.systemd:
+    name: tailscaled
+    enabled: true
+    state: started
+
+- name: Check current Tailscale connection state
+  ansible.builtin.shell: |
+    set -euo pipefail
+    tailscale status --json 2>/dev/null | jq -r '.BackendState // "NeedsLogin"'
+  args:
+    executable: /bin/bash
+  register: tailscale_state
+  changed_when: false
+
+- name: Mint Headscale preauthkey on leader for {{ inventory_hostname }}
+  when: tailscale_state.stdout | trim != 'Running'
+  delegate_to: "{{ cluster.leader_node }}"
+  throttle: 1
+  no_log: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cname="{{ cluster.name }}-headscale"
+    uid="$(docker exec "$cname" headscale users list -n "{{ cluster.tailscale.user }}" -o json | jq -er '(. // [])[0].id')"
+    tag="tag:{{ cluster.tailscale.user }}-{{ 'leader' if nodes[inventory_hostname].role == 'leader' else 'worker' }}"
+    docker exec "$cname" headscale preauthkeys create -u "$uid" --reusable --tags "$tag" -e 1h -o json | jq -er '.key'
+  args:
+    executable: /bin/bash
+  register: tailscale_authkey
+  changed_when: false
+
+- name: Join Headscale tailnet on {{ inventory_hostname }}
+  when: tailscale_state.stdout | trim != 'Running'
+  no_log: true
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - up
+      - "--login-server=https://{{ services.headscale.subdomain }}.{{ cluster.domain }}:{{ cluster.tailscale.headscale_port }}"
+      - "--auth-key={{ tailscale_authkey.stdout | trim }}"
+      - "--hostname={{ inventory_hostname | replace('_', '-') }}"
+      - "--netfilter-mode=off"
+      - "--accept-dns=false"
+      - "--accept-routes=false"
+      - "--ssh=false"
+      - "--reset"
+  changed_when: true
+
+- name: Wait for Tailscale IPv4 address assignment
+  ansible.builtin.command: tailscale ip -4
+  register: tailscale_ip_cmd
+  retries: 15
+  delay: 2
+  until: tailscale_ip_cmd.rc == 0 and (tailscale_ip_cmd.stdout | trim | length > 0)
+  changed_when: false
+
+- name: Record tailscale_discovered_ip fact
+  ansible.builtin.set_fact:
+    tailscale_discovered_ip: "{{ tailscale_ip_cmd.stdout | trim }}"

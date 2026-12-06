@@ -1,0 +1,94 @@
+name: {{ cluster.name }}-woodpecker
+services:
+  woodpecker-server:
+    image: {{ images.woodpecker_server }}
+    container_name: {{ cluster.name }}-woodpecker-server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    mem_limit: {{ services.woodpecker.mem_limit }}
+    cpus: {{ services.woodpecker.cpus }}
+    pids_limit: {{ services.woodpecker.pids_limit }}
+    expose:
+      - "8000"
+      - "9000"
+    volumes:
+      - /opt/{{ cluster.name }}/data/woodpecker:/var/lib/woodpecker
+    environment:
+      WOODPECKER_OPEN: "false"
+      WOODPECKER_ADMIN: ${WOODPECKER_ADMIN}
+      WOODPECKER_REPO_OWNERS: ${WOODPECKER_REPO_OWNERS}
+      WOODPECKER_HOST: ${WOODPECKER_HOST}
+      WOODPECKER_GITHUB: "true"
+      WOODPECKER_GITHUB_CLIENT: ${WOODPECKER_GITHUB_CLIENT}
+      WOODPECKER_GITHUB_SECRET: ${WOODPECKER_GITHUB_SECRET}
+      WOODPECKER_AGENT_SECRET: ${WOODPECKER_AGENT_SECRET}
+      WOODPECKER_DATABASE_DRIVER: sqlite3
+      WOODPECKER_DATABASE_DATASOURCE: /var/lib/woodpecker/woodpecker.sqlite
+      WOODPECKER_DATABASE_MAX_CONNECTIONS: "1"
+      WOODPECKER_DATABASE_IDLE_CONNECTIONS: "1"
+      WOODPECKER_LOG_LEVEL: warn
+      WOODPECKER_DISABLE_VERSION_CHECK: "true"
+      GOMEMLIMIT: 120MiB
+      GOGC: "50"
+    networks:
+      woodpecker_private:
+      platform_edge:
+        aliases:
+          - woodpecker-server
+    healthcheck:
+      test: ["CMD", "/bin/woodpecker-server", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+  woodpecker-agent:
+    image: {{ images.woodpecker_agent }}
+    container_name: {{ cluster.name }}-woodpecker-agent
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    mem_limit: 96m
+    cpus: "0.40"
+    pids_limit: 128
+    depends_on:
+      woodpecker-server:
+        condition: service_healthy
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /opt/{{ cluster.name }}/data/woodpecker-agent:/etc/woodpecker
+    environment:
+      WOODPECKER_SERVER: woodpecker-server:9000
+      WOODPECKER_AGENT_SECRET: ${WOODPECKER_AGENT_SECRET}
+      WOODPECKER_MAX_WORKFLOWS: "1"
+      WOODPECKER_HOSTNAME: {{ inventory_hostname }}
+      WOODPECKER_AGENT_LABELS: "hostname={{ inventory_hostname }}"
+      WOODPECKER_HEALTHCHECK: "true"
+      WOODPECKER_CONNECT_RETRY_COUNT: "15"
+      WOODPECKER_CONNECT_RETRY_DELAY: "2s"
+      WOODPECKER_RETRY_TIMEOUT: "0"
+      WOODPECKER_KEEPALIVE_TIME: "30s"
+      WOODPECKER_BACKEND: docker
+      WOODPECKER_BACKEND_DOCKER_NETWORK: platform_edge
+      WOODPECKER_BACKEND_DOCKER_VOLUMES: /opt/{{ cluster.name }}/stacks/woodpecker/ci-secrets:/run/ci-secrets:ro
+      WOODPECKER_BACKEND_DOCKER_ENABLE_IPV6: "false"
+      WOODPECKER_BACKEND_DOCKER_LIMIT_MEM: "402653184"
+      WOODPECKER_BACKEND_DOCKER_LIMIT_MEM_SWAP: "805306368"
+      GOMEMLIMIT: 72MiB
+      GOGC: "50"
+    networks:
+      - woodpecker_private
+    healthcheck:
+      test: ["CMD", "/bin/woodpecker-agent", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+networks:
+  woodpecker_private:
+    name: {{ cluster.name }}-woodpecker-private
+  platform_edge:
+    name: platform_edge
+    external: true

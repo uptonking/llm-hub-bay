@@ -1,0 +1,132 @@
+---
+- name: Check if Woodpecker GitHub OAuth credentials are configured
+  ansible.builtin.set_fact:
+    woodpecker_oauth_ready: >-
+      {{ woodpecker.github_client != 'PENDING_GITHUB_OAUTH' and woodpecker.github_secret != 'PENDING_GITHUB_OAUTH' }}
+
+- name: Warn if Woodpecker OAuth credentials are still pending
+  ansible.builtin.debug:
+    msg: "Woodpecker OAuth credentials are PENDING_GITHUB_OAUTH; staging config only until provided."
+  when: services.woodpecker.enabled and not woodpecker_oauth_ready
+
+- name: Deploy Woodpecker Server and Agent on leader
+  when: inventory_hostname == cluster.leader_node and services.woodpecker.enabled
+  block:
+    - name: Ensure woodpecker stack and data directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "/opt/{{ cluster.name }}/stacks/woodpecker"
+        - "/opt/{{ cluster.name }}/stacks/woodpecker/ci-secrets"
+        - "/opt/{{ cluster.name }}/data/woodpecker-agent"
+
+    - name: Ensure woodpecker data directory is owned by woodpecker user (1000:1000)
+      ansible.builtin.file:
+        path: "/opt/{{ cluster.name }}/data/woodpecker"
+        state: directory
+        owner: "1000"
+        group: "1000"
+        mode: "0750"
+        recurse: true
+
+    - name: Stage CI age key for Woodpecker runner
+      ansible.builtin.copy:
+        src: "{{ lookup('env', 'SOPS_AGE_KEY_FILE') | default(lookup('env', 'HOME') + '/.config/sops/age/keys.txt', true) }}"
+        dest: "/opt/{{ cluster.name }}/stacks/woodpecker/ci-secrets/age.key"
+        mode: "0600"
+      no_log: true
+
+    - name: Stage CI deploy SSH key for Woodpecker runner
+      ansible.builtin.copy:
+        dest: "/opt/{{ cluster.name }}/stacks/woodpecker/ci-secrets/deploy_id_ed25519"
+        content: "{{ (deploy_ssh.private_key | trim) ~ '\n' }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Render woodpecker .env
+      ansible.builtin.template:
+        src: woodpecker.env.j2
+        dest: "/opt/{{ cluster.name }}/stacks/woodpecker/.env"
+        mode: "0600"
+      no_log: true
+
+    - name: Render woodpecker compose.yml
+      ansible.builtin.template:
+        src: compose.yml.j2
+        dest: "/opt/{{ cluster.name }}/stacks/woodpecker/compose.yml"
+        mode: "0644"
+
+    - name: Write woodpecker state_paths.txt
+      ansible.builtin.copy:
+        dest: "/opt/{{ cluster.name }}/stacks/woodpecker/state_paths.txt"
+        mode: "0644"
+        content: "{{ services.woodpecker.state_paths | join('\n') }}\n"
+
+    - name: Install Woodpecker webhook self-repair script and timer
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: "woodpecker-repair.sh.j2", dest: "/usr/local/sbin/{{ cluster.name }}-wp-repair", mode: "0700" }
+        - { src: "woodpecker-repair.service.j2", dest: "/etc/systemd/system/{{ cluster.name }}-wp-repair.service", mode: "0644" }
+        - { src: "woodpecker-repair.timer.j2", dest: "/etc/systemd/system/{{ cluster.name }}-wp-repair.timer", mode: "0644" }
+
+    - name: Enable Woodpecker repair timer
+      ansible.builtin.systemd:
+        name: "{{ cluster.name }}-wp-repair.timer"
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Start Woodpecker Compose project (skipped inside active CI run or if OAuth pending)
+      when: woodpecker_oauth_ready and (lookup('env', 'CI') != 'woodpecker')
+      community.docker.docker_compose_v2:
+        project_src: "/opt/{{ cluster.name }}/stacks/woodpecker"
+        state: present
+        pull: policy
+        wait: true
+        wait_timeout: 90
+        remove_orphans: true
+
+    - name: Mark woodpecker initialized and enabled when OAuth ready
+      when: woodpecker_oauth_ready
+      ansible.builtin.file:
+        path: "/opt/{{ cluster.name }}/state/woodpecker.{{ item }}"
+        state: touch
+        mode: "0600"
+        modification_time: preserve
+        access_time: preserve
+      loop:
+        - initialized
+        - enabled
+
+- name: Clear woodpecker enabled marker when pending OAuth, disabled, or non-leader
+  when: inventory_hostname != cluster.leader_node or not services.woodpecker.enabled or not woodpecker_oauth_ready
+  block:
+    - name: Ensure woodpecker.enabled marker is absent
+      ansible.builtin.file:
+        path: "/opt/{{ cluster.name }}/state/woodpecker.enabled"
+        state: absent
+
+    - name: Stop stale woodpecker Compose project when disabled or non-leader
+      when: inventory_hostname != cluster.leader_node or not services.woodpecker.enabled
+      block:
+        - name: Check existing woodpecker compose.yml
+          ansible.builtin.stat:
+            path: "/opt/{{ cluster.name }}/stacks/woodpecker/compose.yml"
+          register: woodpecker_old_compose
+
+        - name: Stop stale woodpecker Compose project (preserving data)
+          community.docker.docker_compose_v2:
+            project_src: "/opt/{{ cluster.name }}/stacks/woodpecker"
+            state: absent
+            remove_orphans: true
+          when: woodpecker_old_compose.stat.exists
+
+        - name: Remove disabled woodpecker compose.yml
+          ansible.builtin.file:
+            path: "/opt/{{ cluster.name }}/stacks/woodpecker/compose.yml"
+            state: absent

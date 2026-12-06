@@ -1,0 +1,41 @@
+{% set my_ts_ip = node_endpoints[inventory_hostname].tailscale_ip | default('PENDING') %}
+name: {{ cluster.name }}-caddy
+services:
+  caddy:
+    image: {{ images.caddy }}
+    container_name: {{ cluster.name }}-caddy
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: {{ '80m' if nodes[inventory_hostname].low_resource_profile | default(false) else '128m' }}
+    cpus: {{ '0.35' if nodes[inventory_hostname].low_resource_profile | default(false) else '0.50' }}
+    pids_limit: 128
+    environment:
+      TZ: {{ cluster.timezone }}
+      GOMEMLIMIT: {{ '60MiB' if nodes[inventory_hostname].low_resource_profile | default(false) else '96MiB' }}
+      GOGC: "50"
+    ports:
+      - "0.0.0.0:80:80/tcp"
+{% if inventory_hostname == cluster.leader_node or (services.mail.enabled and services.mail.node == inventory_hostname) %}
+      - "0.0.0.0:443:443/tcp"
+{% endif %}
+{% if inventory_hostname != cluster.leader_node and not my_ts_ip.startswith('PENDING_') %}
+      - "{{ my_ts_ip }}:{{ cluster.worker_http_port }}:8080/tcp"
+{% endif %}
+      - "127.0.0.1:{{ cluster.masquerade_http_port }}:8081/tcp"
+    volumes:
+      - ./config:/etc/caddy:ro
+      - ./data:/data
+      - ./caddy-config:/config
+    networks:
+      - platform_edge
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+networks:
+  platform_edge:
+    name: platform_edge
+    external: true

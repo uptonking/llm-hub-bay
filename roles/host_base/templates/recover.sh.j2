@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STACKS_DIR="/opt/{{ cluster.name }}/stacks"
+DATA_DIR="/opt/{{ cluster.name }}/data"
+STATE_DIR="/opt/{{ cluster.name }}/state"
+TS_IF="{{ cluster.tailscale.interface }}"
+
+if systemctl is-enabled tailscaled.service >/dev/null 2>&1; then
+	for _ in $(seq 1 30); do
+		if ip -4 -o addr show dev "$TS_IF" 2>/dev/null | grep -q 'inet 100\.'; then
+			break
+		fi
+		sleep 1
+	done
+fi
+
+docker network inspect platform_edge >/dev/null 2>&1 || docker network create platform_edge >/dev/null
+
+{% set data_stacks = services | dict2items | selectattr('value.kind', 'equalto', 'stack') | selectattr('value.tier', 'equalto', 'data') | map(attribute='key') | list %}
+{% set core_stacks = services | dict2items | selectattr('value.kind', 'equalto', 'stack') | selectattr('value.tier', 'equalto', 'core') | map(attribute='key') | list %}
+{% set app_stacks = services | dict2items | selectattr('value.kind', 'equalto', 'stack') | selectattr('value.tier', 'equalto', 'app') | map(attribute='key') | list %}
+{% set ordered = ['caddy', 'headscale'] + data_stacks + ['beszel-agent', 'beszel-hub'] + core_stacks + app_stacks + ['woodpecker', 'proxy-vless', 'proxy-hy2'] %}
+ordered_stacks=({{ ordered | join(' ') }})
+
+recover_stack() {
+	local name="$1"
+	local sdir="$STACKS_DIR/$name"
+	[[ -f "$STATE_DIR/$name.enabled" && -f "$sdir/compose.yml" ]] || return 0
+	if [[ -f "$STATE_DIR/$name.initialized" && -f "$sdir/state_paths.txt" ]]; then
+		while IFS= read -r rel; do
+			[[ -n "$rel" ]] || continue
+			if [[ ! -e "$DATA_DIR/$name/$rel" ]]; then
+				printf 'RECOVERY ABORTED for %s: missing durable state %s\n' "$name" "$DATA_DIR/$name/$rel" >&2
+				return 1
+			fi
+		done <"$sdir/state_paths.txt"
+	fi
+	docker compose -f "$sdir/compose.yml" up -d --pull never --wait --wait-timeout 90 --remove-orphans
+}
+
+rc=0
+for name in "${ordered_stacks[@]}"; do
+	recover_stack "$name" || rc=1
+done
+exit "$rc"

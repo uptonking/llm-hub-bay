@@ -1,0 +1,9 @@
+[Unit]
+Description=Repair {{ cluster.name }} Woodpecker GitHub webhooks periodically
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Nice=15
+ExecStart=/usr/local/sbin/{{ cluster.name }}-wp-repair

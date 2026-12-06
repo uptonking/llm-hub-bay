@@ -1,0 +1,174 @@
+---
+- name: Install required host packages
+  ansible.builtin.apt:
+    name:
+      - iptables
+      - ufw
+      - zram-tools
+      - jq
+      - curl
+      - sqlite3
+      - fail2ban
+      - ca-certificates
+      - openssl
+      - ethtool
+      - iproute2
+      - gnupg
+      - python3-requests
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Ensure fail2ban service is enabled and running
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Ensure tcp_bbr kernel module is loaded and persisted
+  community.general.modprobe:
+    name: tcp_bbr
+    state: present
+    persistent: present
+
+- name: Configure zram compressed swap
+  ansible.builtin.template:
+    src: zramswap.j2
+    dest: /etc/default/zramswap
+    mode: "0644"
+  notify: Restart zramswap
+
+- name: Ensure zramswap service is enabled and running
+  ansible.builtin.systemd:
+    name: zramswap
+    enabled: true
+    state: started
+
+- name: Configure kernel network and swap sysctls
+  ansible.builtin.template:
+    src: sysctl.conf.j2
+    dest: "/etc/sysctl.d/99-{{ cluster.name }}.conf"
+    mode: "0644"
+  notify: Reload sysctl
+
+- name: Ensure resolved.conf.d directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/resolved.conf.d
+    state: directory
+    mode: "0755"
+
+- name: Disable systemd-resolved LLMNR listener
+  ansible.builtin.copy:
+    dest: /etc/systemd/resolved.conf.d/no-llmnr.conf
+    mode: "0644"
+    content: |
+      [Resolve]
+      LLMNR=no
+  notify: Restart systemd-resolved
+
+- name: Prefer IPv4 over IPv6 in host glibc name resolution
+  ansible.builtin.copy:
+    dest: /etc/gai.conf
+    mode: "0644"
+    content: |
+      # Prefer IPv4 over IPv6 while keeping dual-stack sockets functional
+      precedence ::ffff:0:0/96  100
+
+- name: Ensure journald.conf.d directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
+- name: Cap systemd journald disk usage
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/size.conf
+    mode: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse={{ '64M' if nodes[inventory_hostname].low_resource_profile | default(false) else '128M' }}
+      RuntimeMaxUse=32M
+  notify: Restart systemd-journald
+
+- name: Ensure docker.service.d drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    mode: "0755"
+
+- name: Order Docker daemon startup after tailscaled
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/tailscale.conf
+    mode: "0644"
+    content: |
+      [Unit]
+      After=tailscaled.service
+      Wants=tailscaled.service
+  notify: Reload systemd
+
+- name: Configure Docker daemon log rotation and DNS
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+  notify: Restart docker
+
+- name: Flush host_base handlers before Docker network operations
+  ansible.builtin.meta: flush_handlers
+
+- name: Create cluster root directories
+  ansible.builtin.file:
+    path: "/opt/{{ cluster.name }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - stacks
+    - data
+    - state
+
+- name: Ensure external platform_edge Docker network exists
+  community.docker.docker_network:
+    name: platform_edge
+    driver: bridge
+    state: present
+
+- name: Install Tailscale-restricted CI deploy SSH public key
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ deploy_ssh.public_key }}"
+    key_options: 'from="{{ cluster.tailscale.cidr_v4 }},172.16.0.0/12",restrict,pty'
+    state: present
+
+- name: Install local boot recovery and cert sync scripts
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0700"
+  loop:
+    - { src: "recover.sh.j2", dest: "/usr/local/sbin/{{ cluster.name }}-recover" }
+    - { src: "cert-sync.sh.j2", dest: "/usr/local/sbin/{{ cluster.name }}-cert-sync" }
+
+- name: Install systemd recovery, prune, and cert-sync units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ cluster.name }}-{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: "recover.service.j2", dest: "recover.service" }
+    - { src: "recover.timer.j2", dest: "recover.timer" }
+    - { src: "prune.service.j2", dest: "prune.service" }
+    - { src: "prune.timer.j2", dest: "prune.timer" }
+    - { src: "cert-sync.service.j2", dest: "cert-sync.service" }
+    - { src: "cert-sync.timer.j2", dest: "cert-sync.timer" }
+  notify: Reload systemd
+
+- name: Enable recovery, prune, and cert-sync timers
+  ansible.builtin.systemd:
+    name: "{{ cluster.name }}-{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - recover.timer
+    - prune.timer
+    - cert-sync.timer

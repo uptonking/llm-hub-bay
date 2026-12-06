@@ -1,0 +1,32 @@
+when:
+  - event:
+      - push
+      - manual
+    branch: main
+
+labels:
+  hostname: bayleader
+
+clone:
+  - name: clone
+    image: docker.io/woodpeckerci/plugin-git:2.9.2
+    settings:
+      depth: 50
+
+steps:
+  - name: deploy
+    image: ghcr.io/uptonking/llm-hub-red-runner:latest@sha256:299e4d6b6051440aca427db6b0844dc50ad915a839ac26b0781f08673a5729d5
+    environment:
+      CI: woodpecker
+      SOPS_AGE_KEY_FILE: /run/ci-secrets/age.key
+      ANSIBLE_PRIVATE_KEY_FILE: /run/ci-secrets/deploy_id_ed25519
+      ANSIBLE_HOST_KEY_CHECKING: "False"
+      ANSIBLE_FORKS: "3"
+      ANSIBLE_FORCE_COLOR: "1"
+    commands:
+      - chmod 0755 . inventory/hosts.py
+      - export ANSIBLE_CONFIG="$PWD/ansible.cfg"
+      - chmod +x scripts/tests/*.sh
+      - ./scripts/tests/check-code-size.sh </dev/null
+      - ansible-playbook --syntax-check playbooks/site.yml </dev/null
+      - python3 scripts/ci-deploy.py </dev/null

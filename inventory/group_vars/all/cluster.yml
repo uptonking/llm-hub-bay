@@ -1,0 +1,345 @@
+cluster:
+  name: llm-hub-bay
+  chain_prefix: LLM_HUB_BAY
+  domain: aichorage.dpdns.org
+  acme_email: admin@aichorage.dpdns.org
+  timezone: Asia/Shanghai
+  leader_node: bayleader
+  worker_http_port: 8080
+  masquerade_http_port: 8081
+  tailscale:
+    interface: tailscale0
+    cidr_v4: 100.64.0.0/10
+    cidr_v6: fd7a:115c:a1e0::/48
+    direct_udp_port: 41641
+    headscale_subdomain: hs
+    headscale_port: 9443
+    stun_port: 3478
+    base_domain: ts.bay.internal
+    user: bay
+  clash:
+    proxy_prefix: bayverge
+    group_name: BAY-Fallback
+  proxy_defaults:
+    hy2_port: 443
+    hy2_hop_range: "20001-30000"
+    vless_port: 8443
+    reality_servername: www.yahoo.com
+    reality_dest: www.yahoo.com:443
+
+nodes:
+  bayleader:
+    role: leader
+    provider: dedirock-la-2g
+    proxy_name: bayverge0
+    ram_mb: 1973
+    low_resource_profile: false
+    hy2_hop_range: "20001-20050"
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_1:
+    role: worker
+    provider: racknerd-la-1.5g
+    proxy_name: bayverge1
+    ram_mb: 1469
+    low_resource_profile: true
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_2:
+    role: worker
+    provider: firevps-la-2g
+    proxy_name: bayverge2
+    ram_mb: 1967
+    low_resource_profile: false
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_3:
+    role: worker
+    provider: readydedis-la-2g
+    proxy_name: bayverge3
+    ram_mb: 1974
+    low_resource_profile: false
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_4:
+    role: worker
+    provider: vpsnerds-jp-1g
+    proxy_name: bayverge4
+    ram_mb: 961
+    low_resource_profile: true
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_5:
+    role: worker
+    provider: dedirock-la-3g
+    proxy_name: bayverge5
+    ram_mb: 2978
+    low_resource_profile: false
+    proxies:
+      vless: true
+      hy2: true
+  bayworker_6:
+    role: worker
+    provider: hostodo-la-1.5g
+    proxy_name: bayverge6
+    ram_mb: 1470
+    low_resource_profile: true
+    proxies:
+      vless: true
+      hy2: true
+
+services:
+  headscale:
+    enabled: true
+    phase: 1
+    kind: role
+    role_name: headscale
+    tier: core
+    node: bayleader
+    subdomain: hs
+    exposure: direct_only
+    port: 9443
+    health_path: /health
+    mem_limit: 96m
+    cpus: "0.35"
+    pids_limit: 64
+    direct_ports:
+      - "9443/tcp"
+      - "3478/udp"
+    state_paths:
+      - db.sqlite
+      - noise_private.key
+  status:
+    enabled: true
+    phase: 2
+    kind: role
+    role_name: beszel
+    tier: core
+    node: bayleader
+    subdomain: status
+    exposure: leader_local
+    port: 8090
+    upstream_host: beszel-hub
+    health_path: /api/health
+    mem_limit: 96m
+    cpus: "0.35"
+    pids_limit: 128
+    state_paths:
+      - data.db
+  auther:
+    enabled: true
+    phase: 2
+    kind: stack
+    tier: core
+    node: bayleader
+    subdomain: auther
+    exposure: leader_local
+    port: 9091
+    health_path: /api/health
+    mem_limit: 128m
+    cpus: "0.40"
+    pids_limit: 128
+    state_paths:
+      - config/db.sqlite3
+      - config/oidc-rsa-private.pem
+  woodpecker:
+    enabled: true
+    phase: 4
+    kind: role
+    role_name: woodpecker
+    tier: app
+    node: bayleader
+    subdomain: ci
+    exposure: leader_local
+    port: 8000
+    upstream_host: woodpecker-server
+    health_path: /healthz
+    mem_limit: 160m
+    cpus: "0.50"
+    pids_limit: 256
+    state_paths:
+      - woodpecker.sqlite
+  postgres:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: data
+    node: bayworker_1
+    subdomain: ""
+    exposure: internal_ts
+    port: 5432
+    health_path: ""
+    mem_limit: 512m
+    cpus: "0.75"
+    pids_limit: 256
+    state_paths:
+      - pgdata/PG_VERSION
+  redis:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: data
+    node: bayworker_2
+    subdomain: ""
+    exposure: internal_ts
+    port: 6379
+    health_path: ""
+    mem_limit: 256m
+    cpus: "0.40"
+    pids_limit: 128
+    state_paths:
+      - data/appendonlydir
+  gtea:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: app
+    node: bayworker_2
+    subdomain: gtea
+    exposure: leader_proxy
+    port: 3000
+    health_path: /api/v1/version
+    mem_limit: 512m
+    cpus: "0.60"
+    pids_limit: 256
+    state_paths:
+      - data/gitea/gitea.db
+  aichorouter:
+    enabled: true
+    phase: 4
+    kind: stack
+    tier: app
+    node: bayworker_3
+    subdomain: aichorouter
+    exposure: leader_proxy
+    port: 3000
+    health_path: /api/status
+    mem_limit: 512m
+    cpus: "0.80"
+    pids_limit: 256
+    caddy:
+      noslash_rewrites:
+        - /api/log
+        - /api/channel
+    state_paths: []
+  cpapi:
+    enabled: true
+    phase: 4
+    kind: stack
+    tier: app
+    node: bayworker_3
+    subdomain: cpapi
+    exposure: leader_proxy
+    port: 8317
+    health_path: /healthz
+    mem_limit: 256m
+    cpus: "0.35"
+    pids_limit: 128
+    state_paths:
+      - runtime/config.yaml
+  cpamp:
+    enabled: true
+    phase: 4
+    kind: stack
+    tier: app
+    node: bayworker_3
+    subdomain: cpamp
+    exposure: leader_proxy
+    port: 18317
+    health_path: /health
+    mem_limit: 256m
+    cpus: "0.35"
+    pids_limit: 128
+    state_paths:
+      - data/usage.sqlite
+      - data/data.key
+  mail:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: app
+    node: bayworker_4
+    subdomain: mail
+    exposure: direct_and_proxy
+    port: 8080
+    health_path: /healthz/live
+    mem_limit: 384m
+    cpus: "0.70"
+    pids_limit: 192
+    direct_ports:
+      - "25/tcp"
+      - "443/tcp"
+      - "465/tcp"
+      - "587/tcp"
+      - "993/tcp"
+      - "4190/tcp"
+    state_paths:
+      - data
+    dkim_records:
+      - selector: "v1-rsa-20261206._domainkey"
+        value: "\
+          v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\
+          sJ54EPPJLqchLtmavRwvaRtT0z9rHoENel/HKQWCM1Spt8NYbnyMI2Kp4uJLnyGu+j+i9W4U\
+          EsWBzBhpju2qYOf7T7vPaUKTgveD0tVsO+iDXDYWME7Vz8YkjYTgvDjsV8FocnNbvjYF0pHk\
+          ZBlXN+GsSBv8Qwx1tT5JgV8Hm27fLGJP3ks92SmvG/mE+G4XQPF/IVAFg+Iwumw3Tb32xC30\
+          14IVK6uX/DiP5qQHKb4h/7cHbu50Y1gt8GU3p0qhxZlAJ0SOtBIXdWktlfw+fW58+sxPqupq\
+          ElsvXGdy0RQPOauQ1kkrlrZhhYCohdo4X1G+3O4GMqzaDPWEf89fnQIDAQAB"
+      - selector: "v1-ed25519-20261206._domainkey"
+        value: "v=DKIM1; k=ed25519; h=sha256; p=3lW5kB8ii3SMLmQ1P7pfbIcA0MDW9JMdrGfPM8DahUQ="
+  outline:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: app
+    node: bayworker_5
+    subdomain: outline
+    exposure: leader_proxy
+    port: 3000
+    health_path: /_health
+    mem_limit: 640m
+    cpus: "0.80"
+    pids_limit: 256
+    data_owner: "1001:1001"
+    data_subdirs:
+      - storage
+    state_paths:
+      - storage
+  filer:
+    enabled: true
+    phase: 3
+    kind: stack
+    tier: app
+    node: bayworker_5
+    subdomain: filer
+    exposure: leader_proxy
+    port: 8080
+    health_path: /health
+    mem_limit: 384m
+    cpus: "0.60"
+    pids_limit: 128
+    state_paths:
+      - data/database.sqlite
+  aichor:
+    enabled: true
+    phase: 4
+    kind: stack
+    tier: app
+    node: bayworker_6
+    subdomain: aichor
+    exposure: leader_proxy
+    port: 6767
+    health_path: /api/health
+    mem_limit: 768m
+    cpus: "0.90"
+    pids_limit: 320
+    caddy:
+      preserve_host_port: true
+    state_paths:
+      - home/.paseo/server-id
+      - home/.paseo/daemon-keypair.json
+      - home/.paseo/config.json

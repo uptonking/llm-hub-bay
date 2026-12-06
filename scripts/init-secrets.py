@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Idempotently generate and SOPS-encrypt nodes.sops.yml, secrets.sops.yml, and proxies.sops.yml."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import secrets
+import sys
+from typing import Any
+
+import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+
+from sops_io import CLUSTER_FILE, NODES_FILE, PROXIES_FILE, SECRETS_FILE, load_sops_or_empty, write_sops
+
+
+def gen_x25519(urlsafe: bool) -> tuple[str, str]:
+    raw = bytearray(secrets.token_bytes(32))
+    raw[0] &= 248
+    raw[31] = (raw[31] & 127) | 64
+    priv = x25519.X25519PrivateKey.from_private_bytes(bytes(raw))
+    pub_bytes = priv.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    if urlsafe:
+        return (
+            base64.urlsafe_b64encode(bytes(raw)).decode().rstrip("="),
+            base64.urlsafe_b64encode(pub_bytes).decode().rstrip("="),
+        )
+    return (
+        base64.b64encode(bytes(raw)).decode(),
+        base64.b64encode(pub_bytes).decode(),
+    )
+
+
+def gen_ed25519_ssh(comment: str) -> tuple[str, str]:
+    priv = ed25519.Ed25519PrivateKey.generate()
+    priv_pem = priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.OpenSSH,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode()
+    pub_ssh = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.OpenSSH,
+        format=serialization.PublicFormat.OpenSSH,
+    ).decode() + f" {comment}"
+    return priv_pem, pub_ssh
+
+
+def gen_uuid_v4() -> str:
+    b = bytearray(secrets.token_bytes(16))
+    b[6] = (b[6] & 0x0F) | 0x40
+    b[8] = (b[8] & 0x3F) | 0x80
+    h = b.hex()
+    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+
+
+def ensure(d: dict[str, Any], key: str, default_fn: Any) -> Any:
+    if key not in d or d[key] in (None, ""):
+        d[key] = default_fn()
+    return d[key]
+
+
+def main() -> int:
+    cluster_cfg = yaml.safe_load(CLUSTER_FILE.read_text())
+    cname = cluster_cfg["cluster"]["name"]
+    nodes = list(cluster_cfg["nodes"].keys())
+    seed_ips = json.loads(os.environ.get("NODE_PUBLIC_IPS_JSON", "{}") or "{}")
+
+    nodes_doc = load_sops_or_empty(NODES_FILE)
+    endpoints = ensure(nodes_doc, "node_endpoints", dict)
+    for idx, node in enumerate(nodes):
+        entry = ensure(endpoints, node, dict)
+        if node in seed_ips and seed_ips[node]:
+            entry["public_ip"] = seed_ips[node]
+        else:
+            ensure(entry, "public_ip", lambda i=idx: f"PENDING_PUBLIC_IP_{i}")
+        ensure(entry, "tailscale_ip", lambda i=idx: f"PENDING_TS_IP_{i}")
+
+    sec = load_sops_or_empty(SECRETS_FILE)
+    ssh = ensure(sec, "deploy_ssh", dict)
+    if not ssh.get("private_key") or not ssh.get("public_key"):
+        ssh["private_key"], ssh["public_key"] = gen_ed25519_ssh(f"{cname}-deploy")
+
+    cf = ensure(sec, "cloudflare", dict)
+    if os.environ.get("CLOUDFLARE_API_TOKEN"):
+        cf["api_token"] = os.environ["CLOUDFLARE_API_TOKEN"]
+    else:
+        ensure(cf, "api_token", lambda: "PENDING_SET_VIA_SOPS")
+
+    beszel = ensure(sec, "beszel", dict)
+    ensure(beszel, "agent_token", lambda: secrets.token_hex(16))
+    ensure(beszel, "admin_email", lambda: cluster_cfg["cluster"]["acme_email"])
+    ensure(beszel, "admin_password", lambda: secrets.token_hex(16))
+
+    auther = ensure(sec, "auther", dict)
+    for k in ("session_secret", "storage_encryption_key", "jwt_secret", "oidc_hmac_secret"):
+        ensure(auther, k, lambda: secrets.token_hex(32))
+    ensure(auther, "admin_password", lambda: secrets.token_hex(16))
+    ensure(auther, "oidc_gtea_secret", lambda: secrets.token_hex(24))
+    ensure(auther, "oidc_filer_secret", lambda: secrets.token_hex(24))
+    ensure(auther, "oidc_outline_secret", lambda: secrets.token_hex(24))
+
+    pg = ensure(sec, "postgres", dict)
+    ensure(pg, "superuser_password", lambda: secrets.token_hex(24))
+    ensure(pg, "aichorouter_password", lambda: secrets.token_hex(24))
+    ensure(pg, "outline_password", lambda: secrets.token_hex(24))
+
+    rd = ensure(sec, "redis", dict)
+    ensure(rd, "password", lambda: secrets.token_hex(24))
+
+    gtea = ensure(sec, "gtea", dict)
+    ensure(gtea, "secret_key", lambda: secrets.token_hex(32))
+    ensure(gtea, "internal_token", lambda: secrets.token_hex(32))
+    ensure(gtea, "admin_password", lambda: secrets.token_hex(16))
+
+    ar = ensure(sec, "aichorouter", dict)
+    ensure(ar, "session_secret", lambda: secrets.token_hex(32))
+    ensure(ar, "crypto_secret", lambda: secrets.token_hex(32))
+
+    cpapi = ensure(sec, "cpapi", dict)
+    ensure(cpapi, "api_key", lambda: "sk-" + secrets.token_hex(24))
+    ensure(cpapi, "management_key", lambda: secrets.token_hex(24))
+
+    cpamp = ensure(sec, "cpamp", dict)
+    ensure(cpamp, "admin_key", lambda: secrets.token_hex(32))
+
+    mail = ensure(sec, "mail", dict)
+    ensure(mail, "admin_password", lambda: secrets.token_hex(16))
+
+    outline = ensure(sec, "outline", dict)
+    ensure(outline, "secret_key", lambda: secrets.token_hex(32))
+    ensure(outline, "utils_secret", lambda: secrets.token_hex(32))
+
+    wp = ensure(sec, "woodpecker", dict)
+    ensure(wp, "agent_secret", lambda: secrets.token_hex(32))
+    if os.environ.get("WOODPECKER_GITHUB_CLIENT"):
+        wp["github_client"] = os.environ["WOODPECKER_GITHUB_CLIENT"]
+    else:
+        ensure(wp, "github_client", lambda: "PENDING_GITHUB_OAUTH")
+    if os.environ.get("WOODPECKER_GITHUB_SECRET"):
+        wp["github_secret"] = os.environ["WOODPECKER_GITHUB_SECRET"]
+    else:
+        ensure(wp, "github_secret", lambda: "PENDING_GITHUB_OAUTH")
+
+    aichor = ensure(sec, "aichor", dict)
+    ensure(aichor, "password", lambda: secrets.token_hex(24))
+
+    filer = ensure(sec, "filer", dict)
+    ensure(filer, "admin_password", lambda: secrets.token_hex(16))
+
+    prx = load_sops_or_empty(PROXIES_FILE)
+    proxy_nodes = ensure(prx, "proxy_secrets", dict)
+    for node in nodes:
+        p = ensure(proxy_nodes, node, dict)
+        ensure(p, "vless_uuid", gen_uuid_v4)
+        ensure(p, "reality_short_id", lambda: secrets.token_hex(8))
+        if not p.get("reality_private_key") or not p.get("reality_public_key"):
+            p["reality_private_key"], p["reality_public_key"] = gen_x25519(urlsafe=True)
+        ensure(p, "hy2_password", lambda: secrets.token_hex(24))
+        ensure(p, "hy2_obfs_password", lambda: secrets.token_hex(16))
+
+    write_sops(NODES_FILE, nodes_doc)
+    write_sops(SECRETS_FILE, sec)
+    write_sops(PROXIES_FILE, prx)
+    print(f"Encrypted files written: {NODES_FILE.name}, {SECRETS_FILE.name}, {PROXIES_FILE.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
