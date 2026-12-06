@@ -170,11 +170,12 @@ def sync_dns(
     desired_a_names = {rec["name"] for rec in desired if rec["type"] == "A"}
     if prune:
         disabled_fqdns = {f"{s['subdomain']}.{domain}" for s in cfg["services"].values() if not s.get("enabled") and s.get("subdomain")}
+        proxy_prefix = re.escape(cfg["cluster"]["clash"]["proxy_prefix"])
         has_dkim = any(k[0] == "TXT" and "._domainkey." in k[1] for k in desired_keys)
         for rec in existing:
             rname = rec["name"]
             stale_a = rec["type"] == "A" and rname not in desired_a_names and (
-                rname in disabled_fqdns or re.match(r"^(eu|bay)verge\d+\.", rname)
+                rname in disabled_fqdns or re.match(rf"^{proxy_prefix}\d+\.", rname)
             )
             stale_dkim = has_dkim and rec["type"] == "TXT" and "._domainkey." in rname and ("TXT", rname) not in desired_keys
             if stale_a or stale_dkim:

@@ -72,6 +72,7 @@ def test_cloudflare_sync() -> None:
     existing = [
         {"id": "stale-filer", "type": "A", "name": f"filer.{domain}", "content": "203.0.113.15", "proxied": True},
         {"id": "stale-node", "type": "A", "name": f"bayverge99.{domain}", "content": "203.0.113.99", "proxied": False},
+        {"id": "keep-other-prefix", "type": "A", "name": f"euverge0.{domain}", "content": "203.0.113.88", "proxied": False},
         {"id": "stale-dkim", "type": "TXT", "name": f"old._domainkey.{domain}", "content": "v=DKIM1; p=old"},
         {"id": "keep-txt", "type": "TXT", "name": domain, "content": "google-site-verification=keep"},
     ]
@@ -79,6 +80,7 @@ def test_cloudflare_sync() -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         cf_mod.sync_dns(fake, cfg, ep, dry_run=False, prune=True, dkim_entries=None)
     assert set(fake.deleted) == {"stale-filer", "stale-node", "stale-dkim"}
+    assert "keep-other-prefix" not in fake.deleted
     assert "keep-txt" not in fake.deleted
     assert fake.ssl_set is True
 

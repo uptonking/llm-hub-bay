@@ -92,13 +92,12 @@ def build_proxy_entries(payload: dict[str, Any]) -> tuple[dict[str, str], list[d
                     "server": fqdn,
                     "port": hy2_port,
                     "ports": f"{hy2_port},{hop_range}",
-                    "hop-interval": 120,
+                    "hop-interval": int(pdef.get("hy2_hop_interval", 45)),
                     "password": sec["hy2_password"],
                     "obfs": "salamander",
                     "obfs-password": sec["hy2_obfs_password"],
                     "alpn": inline_seq(["h3"]),
                     "skip-cert-verify": False,
-                    "udp-mtu": 1200,
                     "udp": True,
                     "ip-version": "ipv4",
                     "sni": fqdn,
@@ -106,6 +105,23 @@ def build_proxy_entries(payload: dict[str, Any]) -> tuple[dict[str, str], list[d
             )
 
     return hosts_map, proxies, direct_domains
+
+
+def build_priority_names(payload: dict[str, Any], proxies: list[dict[str, Any]]) -> list[str]:
+    nodes = payload["nodes"]
+    prio_by_pname = {
+        node["proxy_name"]: (int(node.get("clash_priority", 10)), idx)
+        for idx, node in enumerate(nodes.values())
+    }
+
+    def sort_key(proxy: dict[str, Any]) -> tuple[int, int, int]:
+        name = str(proxy["name"])
+        is_hy2 = name.endswith("-hy2")
+        base = name[:-4] if is_hy2 else name
+        prio, node_idx = prio_by_pname.get(base, (10, 999))
+        return (prio, 0 if is_hy2 else 1, node_idx)
+
+    return [str(p["name"]) for p in sorted(proxies, key=sort_key)]
 
 
 def detect_physical_interface() -> str | None:
@@ -172,12 +188,11 @@ def yaml_image(name: str) -> str:
     return imgs["images"][name]
 
 
-def probe_proxies_live(mihomo_bin: str, hosts_map: dict[str, str], proxies: list[dict[str, Any]], vless_only: bool = False) -> None:
+def probe_proxies_live(mihomo_bin: str, hosts_map: dict[str, str], proxies: list[dict[str, Any]]) -> None:
     phys_if = detect_physical_interface()
     probe_proxies = [
         {**dict(p), "interface-name": phys_if} if phys_if else dict(p)
         for p in proxies
-        if not vless_only or p.get("type") == "vless"
     ]
 
     with tempfile.TemporaryDirectory(prefix="mihomo-probe-") as tmpdir:
@@ -258,9 +273,12 @@ def update_clash_yaml(
     hosts_map: dict[str, str],
     proxies: list[dict[str, Any]],
     direct_domains: list[str],
+    priority_names: list[str] | None = None,
 ) -> str:
     prefix = cluster["clash"]["proxy_prefix"]
     group_name = cluster["clash"]["group_name"]
+    domain = cluster["domain"]
+    hs_sub = (cluster.get("tailscale") or {}).get("headscale_subdomain", "")
     prefix_re = re.compile(rf"^{re.escape(prefix)}\d+\.")
     rule_re = re.compile(rf"^DOMAIN,{re.escape(prefix)}\d+\.[^,]+,DIRECT$")
 
@@ -278,60 +296,85 @@ def update_clash_yaml(
         hosts[fqdn] = ip
 
     existing_proxies = data.setdefault("proxies", [])
-    by_name = {item["name"]: idx for idx, item in enumerate(existing_proxies) if isinstance(item, dict) and "name" in item}
-    new_names = [p["name"] for p in proxies]
-    for p in proxies:
-        if p["name"] in by_name:
-            existing_proxies[by_name[p["name"]]] = p
-        else:
-            existing_proxies.append(p)
+    new_names = [str(p["name"]) for p in proxies]
+    new_name_set = set(new_names)
+    filtered_proxies = [
+        item for item in existing_proxies
+        if not (isinstance(item, dict) and str(item.get("name", "")) in new_name_set)
+    ]
+    eu_proxy_idx = next(
+        (i for i, item in enumerate(filtered_proxies)
+         if isinstance(item, dict) and str(item.get("name", "")).startswith("euverge")),
+        None,
+    )
+    if eu_proxy_idx is not None:
+        data["proxies"] = filtered_proxies[:eu_proxy_idx] + proxies + filtered_proxies[eu_proxy_idx:]
+    else:
+        data["proxies"] = filtered_proxies + proxies
 
-    hy2_names = [n for n in new_names if n.endswith("-hy2")]
-    vless_names = [n for n in new_names if not n.endswith("-hy2")]
-    ordered_names = hy2_names + vless_names
+    if priority_names is None:
+        priority_names = [n for n in new_names if n.endswith("-hy2")] + [n for n in new_names if not n.endswith("-hy2")]
 
-    groups = data.setdefault("proxy-groups", [])
+    groups = [
+        g for g in data.setdefault("proxy-groups", [])
+        if not (isinstance(g, dict) and g.get("name") == group_name)
+    ]
     bay_group = {
         "name": group_name,
         "type": "fallback",
-        "proxies": inline_seq(ordered_names + ["DIRECT"]),
+        "proxies": inline_seq(priority_names + ["DIRECT"]),
         "url": "http://cp.cloudflare.com/generate_204",
         "interval": 180,
     }
     group_idx = {g["name"]: i for i, g in enumerate(groups) if isinstance(g, dict) and "name" in g}
-    if group_name in group_idx:
-        groups[group_idx[group_name]] = bay_group
+    if "EU-Fallback" in group_idx:
+        groups.insert(group_idx["EU-Fallback"], bay_group)
+    elif "FastBack" in group_idx:
+        groups.insert(group_idx["FastBack"] + 1, bay_group)
     else:
-        insert_pos = group_idx.get("EU-Fallback", group_idx.get("FastBack", 1)) + 1
-        groups.insert(insert_pos, bay_group)
+        groups.append(bay_group)
+    data["proxy-groups"] = groups
 
-    target_groups = {"Verge", "故障转移", "FastBack", "自动选择", "AI服务", "流媒体", "社交媒体", "谷歌服务", "苹果服务", "电报消息", "游戏平台", "广告拦截"}
+    select_fallback_groups = {"Verge", "AI服务", "流媒体", "社交媒体", "谷歌服务", "苹果服务", "电报消息", "游戏平台"}
+    target_groups = select_fallback_groups | {"故障转移", "FastBack", "自动选择", "广告拦截"}
     for g in groups:
         gname = g.get("name")
         if gname not in target_groups:
             continue
-        plist = list(g.get("proxies", []))
-        if group_name not in plist and gname in {"Verge", "AI服务", "流媒体", "社交媒体", "谷歌服务", "苹果服务", "电报消息", "游戏平台"}:
-            idx = 1 if len(plist) > 0 else 0
+        plist = [x for x in g.get("proxies", []) if x != group_name and not str(x).startswith(prefix)]
+        if gname in select_fallback_groups:
+            idx = plist.index("EU-Fallback") if "EU-Fallback" in plist else (1 if len(plist) > 0 else 0)
             plist.insert(idx, group_name)
-        for pname in new_names:
-            if pname not in plist:
-                if "DIRECT" in plist:
-                    plist.insert(plist.index("DIRECT"), pname)
-                else:
-                    plist.append(pname)
+        insert_list = priority_names if g.get("type") in ("fallback", "url-test") else new_names
+        eu_member_idx = next((i for i, x in enumerate(plist) if str(x).startswith("euverge")), None)
+        if eu_member_idx is not None:
+            plist[eu_member_idx:eu_member_idx] = insert_list
+        elif "DIRECT" in plist:
+            d_idx = plist.index("DIRECT")
+            plist[d_idx:d_idx] = insert_list
+        else:
+            plist.extend(insert_list)
         g["proxies"] = inline_seq(plist)
 
-    rules = [r for r in data.get("rules", []) if not (isinstance(r, str) and rule_re.match(r) and r.split(",")[1] not in direct_domains)]
-    for fqdn in reversed(direct_domains):
-        rule = f"DOMAIN,{fqdn},DIRECT"
-        if rule not in rules:
-            rules.insert(0, rule)
-    data["rules"] = rules
+    top_rules = [f"DOMAIN,{fqdn},DIRECT" for fqdn in direct_domains]
+    if hs_sub:
+        top_rules.append(f"DOMAIN,{hs_sub}.{domain},DIRECT")
+    ip_rules = [f"IP-CIDR,{ip}/32,DIRECT,no-resolve" for ip in hosts_map.values()]
+    domain_rule = f"DOMAIN-SUFFIX,{domain},Verge"
+    managed_exact = set(top_rules + ip_rules + [domain_rule])
+    ip_exact = {f"IP-CIDR,{ip}/32,DIRECT" for ip in hosts_map.values()}
+    cleaned_rules = [
+        r for r in data.get("rules", [])
+        if not (isinstance(r, str) and (rule_re.match(r) or r in managed_exact or r in ip_exact))
+    ]
+    data["rules"] = top_rules + ip_rules + [domain_rule] + cleaned_rules
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bak = cfg_path.with_name(f"{cfg_path.name}.bak.{stamp}")
     shutil.copy2(cfg_path, bak)
+    backups = sorted(cfg_path.parent.glob(f"{cfg_path.name}.bak.20*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old_bak in backups[3:]:
+        old_bak.unlink(missing_ok=True)
 
     tmp_out = cfg_path.with_suffix(".yaml.tmp")
     with tmp_out.open("w") as f:
@@ -352,7 +395,7 @@ def update_clash_yaml(
     return f"UPDATED {cfg_path} (backup: {bak.name})"
 
 
-def verify_egress_live(mihomo_bin: str, cfg_path: Path, prefix: str, vless_only: bool = False) -> None:
+def verify_egress_live(mihomo_bin: str, cfg_path: Path, prefix: str) -> None:
     yaml = YAML()
     data = yaml.load(cfg_path.read_text())
     prefix_re = re.compile(rf"^{re.escape(prefix)}\d+\.")
@@ -360,7 +403,6 @@ def verify_egress_live(mihomo_bin: str, cfg_path: Path, prefix: str, vless_only:
     bay_proxies = [
         p for p in data.get("proxies", [])
         if isinstance(p, dict) and str(p.get("name", "")).startswith(prefix)
-        and (not vless_only or p.get("type") == "vless")
     ]
     if not bay_proxies:
         raise SystemExit(f"No {prefix}* proxies found in {cfg_path}")
@@ -418,22 +460,22 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--probe-only", action="store_true")
     parser.add_argument("--verify-egress", action="store_true")
-    parser.add_argument("--vless-only", action="store_true")
     args = parser.parse_args()
 
     mihomo_bin = find_mihomo()
     if args.verify_egress:
         cfg, _ = load_cluster_and_endpoints()
-        verify_egress_live(mihomo_bin, Path(args.config), cfg["cluster"]["clash"]["proxy_prefix"], vless_only=args.vless_only)
+        verify_egress_live(mihomo_bin, Path(args.config), cfg["cluster"]["clash"]["proxy_prefix"])
         return 0
 
     payload = json.load(sys.stdin)
     hosts_map, proxies, direct_domains = build_proxy_entries(payload)
-    probe_proxies_live(mihomo_bin, hosts_map, proxies, vless_only=args.vless_only)
+    priority_names = build_priority_names(payload, proxies)
+    probe_proxies_live(mihomo_bin, hosts_map, proxies)
     if args.probe_only:
         print("PROBE ONLY SUCCEEDED")
         return 0
-    print(update_clash_yaml(Path(args.config), mihomo_bin, payload["cluster"], hosts_map, proxies, direct_domains))
+    print(update_clash_yaml(Path(args.config), mihomo_bin, payload["cluster"], hosts_map, proxies, direct_domains, priority_names))
     return 0
 
 

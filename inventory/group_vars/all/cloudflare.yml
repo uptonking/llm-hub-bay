@@ -49,7 +49,7 @@ cloudflare_waf_rules:
       or http.request.uri.path contains "wp-config"
       or http.request.uri.path contains "/wordpress/"
       or http.request.uri.path contains "livewire"
-      or (ends_with(http.request.uri.path, ".php") and not (http.request.uri.path eq "/status.php")))
+      or ends_with(http.request.uri.path, ".php"))
   - action: block
     description: "Block known automated scanners and exploit bot user-agents"
     expression: >-

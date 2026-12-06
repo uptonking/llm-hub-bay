@@ -8,12 +8,13 @@ services:
     init: true
     stop_grace_period: 20s
     mem_limit: {{ '80m' if nodes[inventory_hostname].low_resource_profile | default(false) else '128m' }}
-    cpus: {{ '0.35' if nodes[inventory_hostname].low_resource_profile | default(false) else '0.50' }}
+    cpus: "0.85"
+    cpu_shares: 1536
     pids_limit: 128
     environment:
       TZ: {{ cluster.timezone }}
       GOMEMLIMIT: {{ '60MiB' if nodes[inventory_hostname].low_resource_profile | default(false) else '96MiB' }}
-      GOGC: "50"
+      GOGC: "100"
     ports:
       - "0.0.0.0:80:80/tcp"
 {% if inventory_hostname == cluster.leader_node or (services.mail.enabled and services.mail.node == inventory_hostname) %}

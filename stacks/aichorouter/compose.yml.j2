@@ -13,9 +13,8 @@ services:
     command: ["--log-dir", "/app/logs"]
     environment:
       TZ: {{ cluster.timezone }}
-      GOMAXPROCS: "1"
       GOMEMLIMIT: 384MiB
-      GOGC: "50"
+      GOGC: "100"
       SQL_DSN: ${SQL_DSN}
       REDIS_CONN_STRING: ${REDIS_CONN_STRING}
       SESSION_SECRET: ${AICHOROUTER_SESSION_SECRET}

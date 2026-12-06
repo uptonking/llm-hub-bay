@@ -9,8 +9,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
-    mem_limit: {{ '112m' if proxy_node.low_resource_profile | default(false) else '192m' }}
-    cpus: {{ '0.45' if proxy_node.low_resource_profile | default(false) else '0.70' }}
+    mem_limit: {{ '144m' if proxy_node.low_resource_profile | default(false) else '224m' }}
+    cpus: "0.95"
+    cpu_shares: 2048
     pids_limit: 64
     cap_drop:
       - ALL
@@ -22,9 +23,8 @@ services:
     environment:
       HYSTERIA_DISABLE_UPDATE_CHECK: "true"
       HYSTERIA_LOG_LEVEL: warn
-      GOMAXPROCS: "1"
-      GOMEMLIMIT: "{{ '84MiB' if proxy_node.low_resource_profile | default(false) else '144MiB' }}"
-      GOGC: "50"
+      GOMEMLIMIT: "{{ '112MiB' if proxy_node.low_resource_profile | default(false) else '180MiB' }}"
+      GOGC: "100"
       QUIC_GO_DISABLE_GSO: "true"
     volumes:
       - ./config.yaml:/etc/hysteria/config.yaml:ro

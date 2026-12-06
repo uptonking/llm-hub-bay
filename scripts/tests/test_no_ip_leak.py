@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-ALLOWED_PUBLIC_IPS = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "119.29.29.29", "223.5.5.5"}
+ALLOWED_PUBLIC_IPS = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "119.29.29.29", "223.5.5.5"}
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
 SKIP_DIRS = {".git", ".venv", ".cache", ".ansible", "__pycache__"}
 

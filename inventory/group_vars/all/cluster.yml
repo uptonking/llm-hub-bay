@@ -23,9 +23,13 @@ cluster:
   proxy_defaults:
     hy2_port: 443
     hy2_hop_range: "20001-30000"
+    hy2_hop_interval: 45
     vless_port: 8443
-    reality_servername: www.yahoo.com
-    reality_dest: www.yahoo.com:443
+    reality_servername: www.apple.com
+    reality_dest: www.apple.com:443
+    reality_alt_names:
+      - itunes.apple.com
+      - images.apple.com
 
 nodes:
   bayleader:
@@ -71,6 +75,7 @@ nodes:
     proxy_name: bayverge4
     ram_mb: 961
     low_resource_profile: true
+    clash_priority: 90
     proxies:
       vless: true
       hy2: true
@@ -96,7 +101,6 @@ nodes:
 services:
   headscale:
     enabled: true
-    phase: 1
     kind: role
     role_name: headscale
     tier: core
@@ -116,7 +120,6 @@ services:
       - noise_private.key
   status:
     enabled: true
-    phase: 2
     kind: role
     role_name: beszel
     tier: core
@@ -133,7 +136,6 @@ services:
       - data.db
   auther:
     enabled: true
-    phase: 2
     kind: stack
     tier: core
     node: bayleader
@@ -149,7 +151,6 @@ services:
       - config/oidc-rsa-private.pem
   woodpecker:
     enabled: true
-    phase: 4
     kind: role
     role_name: woodpecker
     tier: app
@@ -166,7 +167,6 @@ services:
       - woodpecker.sqlite
   postgres:
     enabled: true
-    phase: 3
     kind: stack
     tier: data
     node: bayworker_1
@@ -181,7 +181,6 @@ services:
       - pgdata/PG_VERSION
   redis:
     enabled: true
-    phase: 3
     kind: stack
     tier: data
     node: bayworker_2
@@ -196,7 +195,6 @@ services:
       - data/appendonlydir
   gtea:
     enabled: true
-    phase: 3
     kind: stack
     tier: app
     node: bayworker_2
@@ -211,7 +209,6 @@ services:
       - data/gitea/gitea.db
   aichorouter:
     enabled: true
-    phase: 4
     kind: stack
     tier: app
     node: bayworker_3
@@ -229,7 +226,6 @@ services:
     state_paths: []
   cpapi:
     enabled: true
-    phase: 4
     kind: stack
     tier: app
     node: bayworker_3
@@ -244,7 +240,6 @@ services:
       - runtime/config.yaml
   cpamp:
     enabled: true
-    phase: 4
     kind: stack
     tier: app
     node: bayworker_3
@@ -260,7 +255,6 @@ services:
       - data/data.key
   mail:
     enabled: true
-    phase: 3
     kind: stack
     tier: app
     node: bayworker_4
@@ -293,7 +287,6 @@ services:
         value: "v=DKIM1; k=ed25519; h=sha256; p=3lW5kB8ii3SMLmQ1P7pfbIcA0MDW9JMdrGfPM8DahUQ="
   outline:
     enabled: true
-    phase: 3
     kind: stack
     tier: app
     node: bayworker_5
@@ -311,7 +304,6 @@ services:
       - storage
   filer:
     enabled: true
-    phase: 3
     kind: stack
     tier: app
     node: bayworker_5
@@ -326,7 +318,6 @@ services:
       - data/database.sqlite
   aichor:
     enabled: true
-    phase: 4
     kind: stack
     tier: app
     node: bayworker_6

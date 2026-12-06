@@ -2,8 +2,10 @@
 """Validate Headscale policy/config, proxy templates, CI tag selection, and Clash coexistence."""
 from __future__ import annotations
 
+import copy
 import json
 import sys
+import tempfile
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -51,14 +53,20 @@ def main() -> int:
         )
     )
     assert hy2_out["obfs"]["type"] == "salamander"
+    assert hy2_out["congestion"]["bbrProfile"] == "standard"
+    assert hy2_out["outbounds"][0]["direct"]["fastOpen"] is True
     assert "reject(100.64.0.0/10)" in hy2_out["acl"]["inline"]
     assert hy2_out["outbounds"][0]["direct"]["mode"] == 4
 
     vless_raw = env.from_string((ROOT / "roles/proxy/templates/vless-config.json.j2").read_text()).render(
         cluster=cfg["cluster"],
+        proxy_node=cfg["nodes"]["bayworker_4"],
         proxy_sec={"vless_uuid": "uuid", "reality_private_key": "pk", "reality_short_id": "sid"},
     )
     vless_out = json.loads(vless_raw)
+    assert "yahoo.com" not in vless_raw
+    assert vless_out["inbounds"][0]["streamSettings"]["realitySettings"]["serverNames"][0] == "www.apple.com"
+    assert vless_out["inbounds"][0]["streamSettings"]["sockopt"]["tcpFastOpen"] is True
     assert vless_out["dns"]["queryStrategy"] == "UseIPv4"
     assert "100.64.0.0/10" in vless_out["routing"]["rules"][0]["ip"]
     assert "::/0" in vless_out["routing"]["rules"][0]["ip"]
@@ -76,12 +84,50 @@ def main() -> int:
     sys.path.insert(0, str(ROOT / "scripts"))
     clash_mod = load_mod("sync_clash", "scripts/sync-clash.py")
     psec = {n: {"vless_uuid": "u", "reality_public_key": "pk", "reality_short_id": "sid", "hy2_password": "hp", "hy2_obfs_password": "op"} for n in cfg["nodes"]}
-    hosts_map, proxies, direct_domains = clash_mod.build_proxy_entries(
-        {"cluster": cfg["cluster"], "nodes": cfg["nodes"], "node_endpoints": dummy_ep, "proxy_secrets": psec}
-    )
+    payload = {"cluster": cfg["cluster"], "nodes": cfg["nodes"], "node_endpoints": dummy_ep, "proxy_secrets": psec}
+    hosts_map, proxies, direct_domains = clash_mod.build_proxy_entries(payload)
+    priority_names = clash_mod.build_priority_names(payload, proxies)
     assert len(hosts_map) == 7
     assert len(proxies) == 14
     assert len(direct_domains) == 7
+    assert priority_names.index("bayverge6-hy2") < priority_names.index("bayverge4-hy2")
+    assert all("udp-mtu" not in p for p in proxies)
+
+    with tempfile.TemporaryDirectory() as td:
+        cfg_file = Path(td) / "clash.yaml"
+        seed = {
+            "hosts": {},
+            "proxies": [
+                {"name": "KeepFirst", "type": "direct"},
+                {"name": "euverge0", "type": "direct"},
+                {"name": "bayverge0", "type": "direct"},
+            ],
+            "proxy-groups": [
+                {"name": "Verge", "type": "select", "proxies": ["EU-Fallback", "euverge0", "bayverge0", "DIRECT"]},
+                {"name": "故障转移", "type": "fallback", "proxies": ["euverge0", "DIRECT"]},
+                {"name": "EU-Fallback", "type": "fallback", "proxies": ["euverge0", "DIRECT"]},
+            ],
+            "rules": ["IP-CIDR,203.0.113.10/32,DIRECT,no-resolve", "GEOIP,CN,DIRECT", "MATCH,Verge"],
+        }
+        cfg_file.write_text(yaml.safe_dump(copy.deepcopy(seed), sort_keys=False))
+        clash_mod.update_clash_yaml(cfg_file, "/usr/bin/true", cfg["cluster"], hosts_map, proxies, direct_domains, priority_names)
+        updated = yaml.safe_load(cfg_file.read_text())
+
+        pnames = [p["name"] for p in updated["proxies"]]
+        assert pnames.index("bayverge0") < pnames.index("euverge0")
+        gnames = [g["name"] for g in updated["proxy-groups"]]
+        assert gnames.index("BAY-Fallback") < gnames.index("EU-Fallback")
+        by_group = {g["name"]: g["proxies"] for g in updated["proxy-groups"]}
+        assert by_group["Verge"].index("BAY-Fallback") < by_group["Verge"].index("EU-Fallback")
+        assert by_group["Verge"].index("bayverge0") < by_group["Verge"].index("euverge0")
+        assert by_group["故障转移"].index("bayverge6-hy2") < by_group["故障转移"].index("bayverge4-hy2") < by_group["故障转移"].index("euverge0")
+        assert by_group["BAY-Fallback"].index("bayverge5-hy2") < by_group["BAY-Fallback"].index("bayverge4-hy2")
+        assert by_group["BAY-Fallback"].index("bayverge6") < by_group["BAY-Fallback"].index("bayverge4")
+        rules = updated["rules"]
+        for ep in dummy_ep.values():
+            assert rules.count(f"IP-CIDR,{ep['public_ip']}/32,DIRECT,no-resolve") == 1
+        assert f"DOMAIN-SUFFIX,{cfg['cluster']['domain']},Verge" in rules
+        assert f"DOMAIN,hs.{cfg['cluster']['domain']},DIRECT" in rules
 
     print("OK: Headscale, proxy, CI tag, and 14-proxy Clash tests passed.")
     return 0

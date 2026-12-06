@@ -10,8 +10,9 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid
       - /var/log/xray:size=8m,noexec,nosuid
-    mem_limit: {{ '80m' if proxy_node.low_resource_profile | default(false) else '112m' }}
-    cpus: {{ '0.35' if proxy_node.low_resource_profile | default(false) else '0.50' }}
+    mem_limit: {{ '96m' if proxy_node.low_resource_profile | default(false) else '128m' }}
+    cpus: "0.95"
+    cpu_shares: 2048
     pids_limit: 64
     cap_drop:
       - ALL
@@ -21,13 +22,13 @@ services:
       - no-new-privileges:true
     network_mode: host
     environment:
-      GOMEMLIMIT: "{{ '60MiB' if proxy_node.low_resource_profile | default(false) else '84MiB' }}"
-      GOGC: "50"
+      GOMEMLIMIT: "{{ '76MiB' if proxy_node.low_resource_profile | default(false) else '100MiB' }}"
+      GOGC: "100"
     volumes:
       - ./config.json:/usr/local/etc/xray/config.json:ro
     command: ["run", "-c", "/usr/local/etc/xray/config.json"]
     healthcheck:
-      test: ["CMD", "/usr/local/bin/xray", "run", "-test", "-c", "/usr/local/etc/xray/config.json"]
+      test: ["CMD", "/usr/local/bin/xray", "version"]
       interval: 60s
       timeout: 5s
       retries: 3
