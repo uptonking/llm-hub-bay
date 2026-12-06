@@ -30,6 +30,14 @@ def main() -> int:
     assert cfg["cluster"]["leader_node"] in nodes
     assert set(inv["leader"]["hosts"]) | set(inv["workers"]["hosts"]) == set(nodes)
     assert len({n["proxy_name"] for n in nodes.values()}) == len(nodes)
+    pdef = cfg["cluster"]["proxy_defaults"]
+    ts = cfg["cluster"]["tailscale"]
+    reserved_ports = {int(ts["direct_udp_port"]), int(ts["stun_port"]), int(pdef["vless_port"]), int(ts["headscale_port"])}
+    for nname, nd in nodes.items():
+        hop_lo, hop_hi = (int(x) for x in str(nd.get("hy2_hop_range", pdef["hy2_hop_range"])).split("-"))
+        assert 1024 < hop_lo <= hop_hi < 32768, f"{nname} hy2_hop_range {hop_lo}-{hop_hi} overlaps ephemeral range 32768-60999"
+        for rp in reserved_ports:
+            assert not (hop_lo <= rp <= hop_hi), f"{nname} hy2_hop_range overlaps reserved port {rp}"
 
     seen_subs: set[str] = set()
     for sname, svc in cfg["services"].items():
@@ -102,6 +110,8 @@ def main() -> int:
             for svc_name, svc_def in parsed["services"].items():
                 for req in ("mem_limit", "cpus", "pids_limit"):
                     assert req in svc_def, f"{yml_tmpl.name}:{svc_name} ({host}) missing {req}"
+                if yml_tmpl.name in ("vless-compose.yml.j2", "hy2-compose.yml.j2"):
+                    assert str(svc_def.get("user", "")).endswith(f":{alt['cluster']['proxy_defaults']['proxy_gid']}"), f"{yml_tmpl.name} missing proxy_gid user"
                 assert svc_def.get("restart") == "unless-stopped", f"{yml_tmpl.name}:{svc_name} missing restart policy"
                 env_map = svc_def.get("environment") or {}
                 has_hc = "healthcheck" in svc_def or str(env_map.get("X_AUTHELIA_HEALTHCHECK", "")).lower() == "true"

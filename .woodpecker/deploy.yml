@@ -28,5 +28,6 @@ steps:
       - export ANSIBLE_CONFIG="$PWD/ansible.cfg"
       - chmod +x scripts/tests/*.sh
       - ./scripts/tests/check-code-size.sh </dev/null
+      - ./scripts/tests/run-all.sh --ci </dev/null
       - ansible-playbook --syntax-check playbooks/site.yml </dev/null
       - python3 scripts/ci-deploy.py </dev/null

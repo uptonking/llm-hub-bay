@@ -72,8 +72,8 @@
       ansible.builtin.template:
         src: vless-config.json.j2
         dest: "/opt/{{ cluster.name }}/stacks/proxy-vless/config.json"
-        owner: "65532"
-        group: "65532"
+        owner: "{{ (cluster.proxy_defaults.proxy_gid | default(65532)) | string }}"
+        group: "{{ (cluster.proxy_defaults.proxy_gid | default(65532)) | string }}"
         mode: "0600"
       no_log: true
       register: proxy_vless_cfg

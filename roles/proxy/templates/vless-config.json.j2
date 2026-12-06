@@ -3,12 +3,22 @@
     "loglevel": "warning"
   },
   "dns": {
+    "hosts": {
+      "cp.cloudflare.com": [
+        "1.1.1.1",
+        "1.0.0.1"
+      ]
+    },
     "servers": [
       "1.1.1.1",
       "8.8.4.4"
     ],
     "disableFallbackIfMatch": true,
-    "queryStrategy": "UseIPv4"
+    "queryStrategy": "UseIPv4",
+    "enableParallelQuery": true,
+    "serveStale": true,
+    "serveExpiredTTL": 86400,
+    "cacheStrategy": "CacheOnDemand"
   },
   "policy": {
     "levels": {
@@ -52,7 +62,10 @@
         },
         "sockopt": {
           "tcpFastOpen": true,
-          "tcpNoDelay": true
+          "tcpNoDelay": true,
+          "tcpCongestion": "bbr",
+          "tcpKeepAliveIdle": 30,
+          "tcpKeepAliveInterval": 10
         }
       },
       "sniffing": {
@@ -70,7 +83,10 @@
       "streamSettings": {
         "sockopt": {
           "tcpFastOpen": true,
-          "tcpNoDelay": true
+          "tcpNoDelay": true,
+          "tcpCongestion": "bbr",
+          "tcpKeepAliveIdle": 30,
+          "tcpKeepAliveInterval": 10
         }
       }
     },
@@ -80,8 +96,16 @@
     }
   ],
   "routing": {
-    "domainStrategy": "AsIs",
+    "domainStrategy": "IPIfNonMatch",
     "rules": [
+      {
+        "type": "field",
+        "domain": [
+          "domain:{{ cluster.tailscale.base_domain }}",
+          "domain:ts.net"
+        ],
+        "outboundTag": "blocked"
+      },
       {
         "type": "field",
         "ip": [

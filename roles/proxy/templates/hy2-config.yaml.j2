@@ -41,6 +41,9 @@ acl:
     - reject(::1/128)
     - reject(fc00::/7)
     - reject(fe80::/10)
+    - reject({{ cluster.tailscale.cidr_v6 }})
+    - reject(*.{{ cluster.tailscale.base_domain }})
+    - reject(*.ts.net)
 outbounds:
   - name: default
     type: direct

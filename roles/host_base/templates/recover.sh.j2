@@ -43,4 +43,15 @@ rc=0
 for name in "${ordered_stacks[@]}"; do
 	recover_stack "$name" || rc=1
 done
+
+ensure_proxy_listener() {
+	local stack="$1" flag="$2" port="$3"
+	[[ -f "$STATE_DIR/$stack.enabled" && -f "$STACKS_DIR/$stack/compose.yml" ]] || return 0
+	if ! ss "$flag"H "( sport = :$port )" 2>/dev/null | grep -q .; then
+		docker compose -f "$STACKS_DIR/$stack/compose.yml" restart >/dev/null 2>&1 || rc=1
+	fi
+}
+
+ensure_proxy_listener proxy-vless -tln "{{ cluster.proxy_defaults.vless_port }}"
+ensure_proxy_listener proxy-hy2 -uln "{{ cluster.proxy_defaults.hy2_port }}"
 exit "$rc"

@@ -77,24 +77,63 @@ while iptables -t nat -S PREROUTING | grep -q "$HY2_COMMENT"; do
 	iptables -t nat $rule || break
 done
 if [[ -n "$HY2_PORT" && -n "$HY2_HOP_RANGE" ]]; then
-	iptables -t nat -I PREROUTING 1 -i "$PUB_IF" -p udp --dport "$HY2_HOP_RANGE" \
+	iptables -t nat -I PREROUTING 1 -i "$PUB_IF" -m addrtype --dst-type LOCAL -p udp --dport "$HY2_HOP_RANGE" \
 		-m comment --comment "$HY2_COMMENT" -j REDIRECT --to-ports "$HY2_PORT"
 fi
 
-# Docker bridge containers -> Tailscale peers SNAT/MASQUERADE + TCP MSS clamping
-if ! iptables -t nat -C POSTROUTING -s 172.16.0.0/12 -o "$TS_IF" -j MASQUERADE 2>/dev/null; then
-	iptables -t nat -A POSTROUTING -s 172.16.0.0/12 -o "$TS_IF" -j MASQUERADE
-fi
+ensure_ipt_rule() {
+	local ipt="$1" table="$2" mode="$3"
+	shift 3
+	command -v "$ipt" >/dev/null 2>&1 || return 0
+	if ! "$ipt" -t "$table" -C "$@" 2>/dev/null; then
+		if [[ "$mode" == "prepend" ]]; then
+			"$ipt" -t "$table" -I "$1" 1 "${@:2}"
+		else
+			"$ipt" -t "$table" -A "$@"
+		fi
+	fi
+}
+
+# Docker bridge containers -> Tailscale peers SNAT/MASQUERADE + IPv4/IPv6 TCP MSS clamping
+ensure_ipt_rule iptables nat append POSTROUTING -s 172.16.0.0/12 -o "$TS_IF" -j MASQUERADE
 for spec in \
 	"FORWARD -o $TS_IF" \
 	"FORWARD -i $TS_IF" \
 	"OUTPUT -o $TS_IF"; do
 	# shellcheck disable=SC2086
-	if ! iptables -t mangle -C $spec -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
-		# shellcheck disable=SC2086
-		iptables -t mangle -A $spec -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
-	fi
+	ensure_ipt_rule iptables mangle append $spec -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+	# shellcheck disable=SC2086
+	ensure_ipt_rule ip6tables mangle append $spec -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 done
+
+# Kernel-level isolation: prevent proxy containers (PROXY_GID) from initiating connections to tailscale0 or local host services
+reconcile_proxy_isolation() {
+	local ipt="$1" loop_net="$2" extra_match="$3"
+	command -v "$ipt" >/dev/null 2>&1 || return 0
+	local spec_ts="-o $TS_IF -m owner --gid-owner $PROXY_GID -j REJECT"
+	local spec_lo="-d $loop_net -p tcp ${extra_match:+$extra_match }-m conntrack --ctstate NEW -m owner --gid-owner $PROXY_GID -j REJECT"
+	# shellcheck disable=SC2086
+	if "$ipt" -C OUTPUT $spec_ts 2>/dev/null && "$ipt" -C OUTPUT $spec_lo 2>/dev/null; then
+		local cnt
+		cnt="$("$ipt" -S OUTPUT 2>/dev/null | grep -c -- "--gid-owner ${PROXY_GID}" || true)"
+		[[ "$cnt" -eq 2 ]] && return 0
+	fi
+	while "$ipt" -S OUTPUT 2>/dev/null | grep -q -- "--gid-owner ${PROXY_GID}"; do
+		local rule
+		rule="$("$ipt" -S OUTPUT | grep -- "--gid-owner ${PROXY_GID}" | head -n1 | sed 's/^-A /-D /')"
+		# shellcheck disable=SC2086
+		"$ipt" $rule || break
+	done
+	# shellcheck disable=SC2086
+	"$ipt" -I OUTPUT 1 $spec_lo
+	# shellcheck disable=SC2086
+	"$ipt" -I OUTPUT 1 $spec_ts
+}
+
+if [[ -n "${PROXY_GID:-}" ]]; then
+	reconcile_proxy_isolation iptables 127.0.0.0/8 "! --dport ${MASQ_PORT:-8081}"
+	reconcile_proxy_isolation ip6tables ::1/128 ""
+fi
 
 enforce_docker_user() {
 	local ipt="$1" pub_if="$2" chain="$3" leader_cidrs="$4"

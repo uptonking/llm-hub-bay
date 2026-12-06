@@ -113,6 +113,9 @@ def test_rendered_bash_templates() -> None:
     assert order.index("headscale") < order.index("postgres")
     assert order.index("postgres") < order.index("auther")
     assert order.index("redis") < order.index("outline")
+    fw_rendered = rendered_map["roles/firewall/templates/firewall.sh.j2"]
+    assert "--gid-owner" in fw_rendered and "--dst-type LOCAL" in fw_rendered
+    assert "ensure_proxy_listener proxy-vless" in rendered_map["roles/host_base/templates/recover.sh.j2"]
 
 
 def main() -> int:

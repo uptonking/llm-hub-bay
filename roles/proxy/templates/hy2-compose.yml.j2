@@ -3,6 +3,7 @@ services:
   hy2:
     image: {{ images.hysteria }}
     container_name: {{ cluster.name }}-proxy-hy2
+    user: "0:{{ cluster.proxy_defaults.proxy_gid | default(65532) }}"
     restart: unless-stopped
     init: true
     stop_grace_period: 20s
@@ -26,6 +27,7 @@ services:
       GOMEMLIMIT: "{{ '112MiB' if proxy_node.low_resource_profile | default(false) else '180MiB' }}"
       GOGC: "100"
       QUIC_GO_DISABLE_GSO: "true"
+      QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING: "true"
     volumes:
       - ./config.yaml:/etc/hysteria/config.yaml:ro
       - /opt/{{ cluster.name }}/stacks/caddy/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/{{ proxy_fqdn }}:/etc/hysteria/certs:ro

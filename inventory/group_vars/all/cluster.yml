@@ -25,6 +25,7 @@ cluster:
     hy2_hop_range: "20001-30000"
     hy2_hop_interval: 45
     vless_port: 8443
+    proxy_gid: 65532
     reality_servername: www.apple.com
     reality_dest: www.apple.com:443
     reality_alt_names:

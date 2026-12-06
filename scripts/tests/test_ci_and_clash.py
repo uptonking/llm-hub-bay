@@ -56,6 +56,8 @@ def main() -> int:
     assert hy2_out["congestion"]["bbrProfile"] == "standard"
     assert hy2_out["outbounds"][0]["direct"]["fastOpen"] is True
     assert "reject(100.64.0.0/10)" in hy2_out["acl"]["inline"]
+    assert f"reject({cfg['cluster']['tailscale']['cidr_v6']})" in hy2_out["acl"]["inline"]
+    assert f"reject(*.{cfg['cluster']['tailscale']['base_domain']})" in hy2_out["acl"]["inline"]
     assert hy2_out["outbounds"][0]["direct"]["mode"] == 4
 
     vless_raw = env.from_string((ROOT / "roles/proxy/templates/vless-config.json.j2").read_text()).render(
@@ -68,8 +70,11 @@ def main() -> int:
     assert vless_out["inbounds"][0]["streamSettings"]["realitySettings"]["serverNames"][0] == "www.apple.com"
     assert vless_out["inbounds"][0]["streamSettings"]["sockopt"]["tcpFastOpen"] is True
     assert vless_out["dns"]["queryStrategy"] == "UseIPv4"
-    assert "100.64.0.0/10" in vless_out["routing"]["rules"][0]["ip"]
-    assert "::/0" in vless_out["routing"]["rules"][0]["ip"]
+    assert vless_out["dns"]["serveStale"] is True
+    assert vless_out["routing"]["domainStrategy"] == "IPIfNonMatch"
+    assert f"domain:{cfg['cluster']['tailscale']['base_domain']}" in vless_out["routing"]["rules"][0]["domain"]
+    assert "100.64.0.0/10" in vless_out["routing"]["rules"][1]["ip"]
+    assert "::/0" in vless_out["routing"]["rules"][1]["ip"]
 
     # CI tag mapping
     ci_mod = load_mod("ci_select_tags", "scripts/ci-select-tags.py")
@@ -92,6 +97,8 @@ def main() -> int:
     assert len(direct_domains) == 7
     assert priority_names.index("bayverge6-hy2") < priority_names.index("bayverge4-hy2")
     assert all("udp-mtu" not in p for p in proxies)
+    reach_names = clash_mod.build_priority_names(payload, proxies, locally_reachable={"bayverge0", "bayverge4"})
+    assert reach_names.index("bayverge4") < reach_names.index("bayverge0-hy2")
 
     with tempfile.TemporaryDirectory() as td:
         cfg_file = Path(td) / "clash.yaml"
@@ -99,26 +106,36 @@ def main() -> int:
             "hosts": {},
             "proxies": [
                 {"name": "KeepFirst", "type": "direct"},
+                {"name": "Surge-Relay", "type": "vless", "server": "surge.aichorage.de", "port": 23112, "uuid": "old-u", "servername": "old.example", "reality-opts": {"public-key": "old-pk", "short-id": "old-sid"}},
+                {"name": "Surge-Relay-Hy2", "type": "hysteria2", "server": "surge.aichorage.de", "port": 23113, "ports": "23113,31000-31100", "password": "old-p", "obfs-password": "old-op", "sni": "bayverge3.old.example"},
                 {"name": "euverge0", "type": "direct"},
-                {"name": "bayverge0", "type": "direct"},
+                {"name": "bayverge0", "type": "vless", "uuid": "old-u"},
             ],
             "proxy-groups": [
-                {"name": "Verge", "type": "select", "proxies": ["EU-Fallback", "euverge0", "bayverge0", "DIRECT"]},
+                {"name": "Verge", "type": "select", "proxies": ["BAY-Relay", "EU-Fallback", "euverge0", "bayverge0", "DIRECT"]},
+                {"name": "BAY-Relay", "type": "url-test", "proxies": ["Surge-Relay-Hy2", "Surge-Relay"]},
                 {"name": "故障转移", "type": "fallback", "proxies": ["euverge0", "DIRECT"]},
                 {"name": "EU-Fallback", "type": "fallback", "proxies": ["euverge0", "DIRECT"]},
             ],
             "rules": ["IP-CIDR,203.0.113.10/32,DIRECT,no-resolve", "GEOIP,CN,DIRECT", "MATCH,Verge"],
         }
         cfg_file.write_text(yaml.safe_dump(copy.deepcopy(seed), sort_keys=False))
-        clash_mod.update_clash_yaml(cfg_file, "/usr/bin/true", cfg["cluster"], hosts_map, proxies, direct_domains, priority_names)
+        clash_mod.update_clash_yaml(
+            cfg_file, "/usr/bin/true", cfg["cluster"], hosts_map, proxies, direct_domains, priority_names,
+            surge_map={"Surge-Relay": "bayverge3", "Surge-Relay-Hy2": "bayverge3"},
+        )
         updated = yaml.safe_load(cfg_file.read_text())
 
+        by_pname = {p["name"]: p for p in updated["proxies"]}
+        assert by_pname["Surge-Relay"]["uuid"] == "u" and by_pname["Surge-Relay"]["servername"] == "www.apple.com"
+        assert by_pname["Surge-Relay-Hy2"]["sni"] == f"bayverge3.{cfg['cluster']['domain']}"
+        assert by_pname["Surge-Relay-Hy2"]["password"] == "hp"
         pnames = [p["name"] for p in updated["proxies"]]
         assert pnames.index("bayverge0") < pnames.index("euverge0")
         gnames = [g["name"] for g in updated["proxy-groups"]]
         assert gnames.index("BAY-Fallback") < gnames.index("EU-Fallback")
         by_group = {g["name"]: g["proxies"] for g in updated["proxy-groups"]}
-        assert by_group["Verge"].index("BAY-Fallback") < by_group["Verge"].index("EU-Fallback")
+        assert by_group["Verge"].index("BAY-Relay") < by_group["Verge"].index("BAY-Fallback") < by_group["Verge"].index("EU-Fallback")
         assert by_group["Verge"].index("bayverge0") < by_group["Verge"].index("euverge0")
         assert by_group["故障转移"].index("bayverge6-hy2") < by_group["故障转移"].index("bayverge4-hy2") < by_group["故障转移"].index("euverge0")
         assert by_group["BAY-Fallback"].index("bayverge5-hy2") < by_group["BAY-Fallback"].index("bayverge4-hy2")
@@ -128,6 +145,11 @@ def main() -> int:
             assert rules.count(f"IP-CIDR,{ep['public_ip']}/32,DIRECT,no-resolve") == 1
         assert f"DOMAIN-SUFFIX,{cfg['cluster']['domain']},Verge" in rules
         assert f"DOMAIN,hs.{cfg['cluster']['domain']},DIRECT" in rules
+        assert f"DOMAIN-SUFFIX,{cfg['cluster']['tailscale']['base_domain']},DIRECT" in rules
+        assert f"IP-CIDR,{cfg['cluster']['tailscale']['cidr_v4']},DIRECT,no-resolve" in rules
+        fip = updated["dns"]["fake-ip-filter"]
+        assert f"+.{cfg['cluster']['tailscale']['base_domain']}" in fip
+        assert "+.ts.net" in fip
 
     print("OK: Headscale, proxy, CI tag, and 14-proxy Clash tests passed.")
     return 0

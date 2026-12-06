@@ -3,6 +3,7 @@ services:
   xray:
     image: {{ images.xray }}
     container_name: {{ cluster.name }}-proxy-vless
+    user: "{{ cluster.proxy_defaults.proxy_gid | default(65532) }}:{{ cluster.proxy_defaults.proxy_gid | default(65532) }}"
     restart: unless-stopped
     init: true
     stop_grace_period: 20s

@@ -46,6 +46,7 @@ def select_tags(paths: list[str]) -> str:
         ".woodpecker/",
         "docker/",
         "scripts/tests/",
+        "scripts/clash_probe.py",
         "scripts/sync-clash.py",
         "scripts/sync-cloudflare.py",
         "scripts/init-secrets.py",

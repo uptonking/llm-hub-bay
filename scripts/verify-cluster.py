@@ -138,6 +138,15 @@ def check_control_plane(cfg: dict[str, Any], endpoints: dict[str, dict[str, str]
     services = cfg["services"]
     results: list[tuple[str, bool, str]] = []
 
+    dp_checks = ""
+    for sname, svc in services.items():
+        if svc.get("enabled") and svc.get("exposure") == "internal_ts":
+            ts_dst = endpoints[svc["node"]]["tailscale_ip"]
+            dp_checks += (
+                f"if timeout 3 bash -c '</dev/tcp/{ts_dst}/{svc['port']}' 2>/dev/null; then "
+                f"echo '{sname}|ok|{ts_dst}:{svc['port']}'; else echo '{sname}|fail|{ts_dst}:{svc['port']}'; fi;"
+            )
+
     remote_script = (
         "set -e;"
         f"if [ -n \"$(docker ps -q -f name='^/{cname}-headscale$')\" ]; then "
@@ -150,7 +159,8 @@ def check_control_plane(cfg: dict[str, Any], endpoints: dict[str, dict[str, str]
         f"echo '__WP_REPOS__'; sqlite3 /opt/{cname}/data/woodpecker/woodpecker.sqlite 'SELECT full_name FROM repos WHERE active = 1;'; "
         "fi;"
         "echo '__WP_SHA__';"
-        f"cat /opt/{cname}/state/last-deployed-sha 2>/dev/null || true"
+        f"cat /opt/{cname}/state/last-deployed-sha 2>/dev/null || true; echo '';"
+        f"echo '__DATA_PLANE__'; {dp_checks}"
     )
     res = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", f"root@{leader_ip}", remote_script],
@@ -162,7 +172,7 @@ def check_control_plane(cfg: dict[str, Any], endpoints: dict[str, dict[str, str]
     sections: dict[str, list[str]] = {}
     cur_sec = ""
     for line in res.stdout.splitlines():
-        if line in ("__HS__", "__BESZEL__", "__WP_REPOS__", "__WP_SHA__"):
+        if line in ("__HS__", "__BESZEL__", "__WP_REPOS__", "__WP_SHA__", "__DATA_PLANE__"):
             cur_sec = line
             sections[cur_sec] = []
         elif cur_sec:
@@ -194,6 +204,11 @@ def check_control_plane(cfg: dict[str, Any], endpoints: dict[str, dict[str, str]
         sha_ok = bool(re.fullmatch(r"[0-9a-f]{40}", sha))
         results.append(("woodpecker-ci", bool(repos) and sha_ok, f"active_repos={repos} last_sha={sha[:12] or 'missing'}"))
 
+    for row in sections.get("__DATA_PLANE__", []):
+        if "|" in row:
+            sname, st, ep_str = row.split("|", 2)
+            results.append((f"ts-{sname}", st == "ok", f"mesh {ep_str} -> {st}"))
+
     return results
 
 
@@ -206,18 +221,36 @@ def check_node(
     cname = cluster_cfg["cluster"]["name"]
     chain = f"{cluster_cfg['cluster']['chain_prefix']}_EDGE"
     ts_if = cluster_cfg["cluster"]["tailscale"]["interface"]
+    pdef = cluster_cfg["cluster"]["proxy_defaults"]
+    proxy_gid = int(pdef.get("proxy_gid", 65532))
+    vless_port = int(pdef["vless_port"])
+    hy2_port = int(pdef["hy2_port"])
+    node_proxies = cluster_cfg["nodes"][node].get("proxies", {})
     ip = endpoint["public_ip"]
     ts_ip = endpoint["tailscale_ip"]
     port_checks = " ".join(
         f"ss -tlnH '( sport = :{p} )' | awk '{{print $4}}' | grep -vE '^{ts_ip.replace('.', r'\.')}:{p}$|^127\\.' && {{ echo 'EXPOSED_PORT:{s}:{p}'; exit 1; }} || true;"
         for s, p in restricted_ports
     )
+    proxy_checks = ""
+    if node_proxies.get("vless"):
+        proxy_checks += (
+            f"ss -tlnH '( sport = :{vless_port} )' | grep -q . || {{ echo 'MISSING_VLESS:{vless_port}'; exit 1; }};"
+            f"[ \"$(docker inspect -f '{{{{.Config.User}}}}' {cname}-proxy-vless)\" = '{proxy_gid}:{proxy_gid}' ] || {{ echo 'BAD_VLESS_GID'; exit 1; }};"
+        )
+    if node_proxies.get("hy2"):
+        proxy_checks += (
+            f"ss -ulnH '( sport = :{hy2_port} )' | grep -q . || {{ echo 'MISSING_HY2:{hy2_port}'; exit 1; }};"
+            f"[ \"$(docker inspect -f '{{{{.Config.User}}}}' {cname}-proxy-hy2)\" = '0:{proxy_gid}' ] || {{ echo 'BAD_HY2_GID'; exit 1; }};"
+        )
     script = (
         "set -e;"
         f"ip link show {ts_if} >/dev/null;"
         "tailscale status --json | jq -e '.BackendState == \"Running\"' >/dev/null;"
         "ufw status | grep -q 'Status: active';"
         f"iptables -nL {chain} >/dev/null;"
+        f"iptables -C OUTPUT -o {ts_if} -m owner --gid-owner {proxy_gid} -j REJECT >/dev/null;"
+        f"{proxy_checks}"
         f"bad=$(docker ps -a --filter 'name={cname}-' --format '{{{{.Names}}}}={{{{.Status}}}}' | grep -iE 'unhealthy|restarting|exited|dead' || true);"
         "[ -z \"$bad\" ] || { echo \"BAD_CONTAINERS:$bad\"; exit 1; };"
         "df_pct=$(df -P / | awk 'NR==2 {gsub(\"%\",\"\",$5); print $5}');"
