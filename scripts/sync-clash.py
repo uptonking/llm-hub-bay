@@ -15,8 +15,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedSeq
+try:
+    from ruamel.yaml import YAML as _RuamelYAML
+    from ruamel.yaml.comments import CommentedSeq as _CommentedSeq
+except ImportError:  # pragma: no cover - fallback for py3-yaml-only CI containers
+    _RuamelYAML = None
+    _CommentedSeq = None
+    import yaml as _pyyaml
 
 from clash_probe import find_mihomo, probe_proxies_live, verify_egress_live
 from sops_io import load_cluster_and_endpoints
@@ -25,8 +30,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SURGE_ROOT = ROOT.parent / "surge"
 
 
-def inline_seq(items: list[Any]) -> CommentedSeq:
-    seq = CommentedSeq(items)
+def inline_seq(items: list[Any]) -> Any:
+    if _CommentedSeq is None:
+        return list(items)
+    seq = _CommentedSeq(items)
     seq.fa.set_flow_style()
     return seq
 
@@ -212,10 +219,14 @@ def update_clash_yaml(
     prefix_re = re.compile(rf"^{re.escape(prefix)}\d+\.")
     rule_re = re.compile(rf"^DOMAIN,{re.escape(prefix)}\d+\.[^,]+,DIRECT$")
 
-    yaml = YAML()
-    yaml.preserve_quotes = True
-    yaml.width = 4096
-    data = yaml.load(cfg_path.read_text())
+    if _RuamelYAML is not None:
+        yaml = _RuamelYAML()
+        yaml.preserve_quotes = True
+        yaml.width = 4096
+        data = yaml.load(cfg_path.read_text())
+    else:
+        yaml = None
+        data = _pyyaml.safe_load(cfg_path.read_text())
     data["ipv6"] = False
     dns_cfg = data.setdefault("dns", {})
     dns_cfg["ipv6"] = False
@@ -326,7 +337,10 @@ def update_clash_yaml(
 
     tmp_out = cfg_path.with_suffix(".yaml.tmp")
     with tmp_out.open("w") as f:
-        yaml.dump(data, f)
+        if yaml is not None:
+            yaml.dump(data, f)
+        else:
+            _pyyaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
 
     subprocess.run([mihomo_bin, "-t", "-d", str(cfg_path.parent), "-f", str(tmp_out)], check=True)
     os.replace(tmp_out, cfg_path)

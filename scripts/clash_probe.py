@@ -17,7 +17,22 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from ruamel.yaml import YAML
+try:
+    from ruamel.yaml import YAML as _RuamelYAML
+except ImportError:  # pragma: no cover - fallback for py3-yaml-only CI containers
+    _RuamelYAML = None
+    import yaml as _pyyaml
+
+
+def _yaml_load(text: str) -> Any:
+    return _RuamelYAML().load(text) if _RuamelYAML else _pyyaml.safe_load(text)
+
+
+def _yaml_dump(data: Any, stream: Any) -> None:
+    if _RuamelYAML:
+        _RuamelYAML().dump(data, stream)
+    else:
+        _pyyaml.safe_dump(data, stream, sort_keys=False, allow_unicode=True)
 
 from sops_io import load_cluster_and_endpoints
 
@@ -51,7 +66,7 @@ def detect_physical_interface() -> str | None:
 
 
 def yaml_image(name: str) -> str:
-    imgs = YAML().load((Path(__file__).resolve().parent.parent / "inventory/group_vars/all/images.yml").read_text())
+    imgs = _yaml_load((Path(__file__).resolve().parent.parent / "inventory/group_vars/all/images.yml").read_text())
     return imgs["images"][name]
 
 
@@ -164,9 +179,8 @@ def probe_proxies_live(mihomo_bin: str, hosts_map: dict[str, str], proxies: list
             "rules": ["MATCH,TEST"],
         }
         cfg_file = tmp / "config.yaml"
-        yaml = YAML()
         with cfg_file.open("w") as f:
-            yaml.dump(cfg, f)
+            _yaml_dump(cfg, f)
 
         proc = subprocess.Popen([mihomo_bin, "-d", str(tmp), "-f", str(cfg_file)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
@@ -223,8 +237,7 @@ def probe_proxies_live(mihomo_bin: str, hosts_map: dict[str, str], proxies: list
 
 
 def verify_egress_live(mihomo_bin: str, cfg_path: Path, prefix: str) -> None:
-    yaml = YAML()
-    data = yaml.load(cfg_path.read_text())
+    data = _yaml_load(cfg_path.read_text())
     prefix_re = re.compile(rf"^{re.escape(prefix)}\d+\.")
     hosts_map = {str(k): str(v) for k, v in (data.get("hosts") or {}).items() if prefix_re.match(str(k))}
     bay_proxies = [
@@ -253,7 +266,7 @@ def verify_egress_live(mihomo_bin: str, cfg_path: Path, prefix: str) -> None:
         }
         cfg_file = tmp / "egress.yaml"
         with cfg_file.open("w") as f:
-            yaml.dump(cfg, f)
+            _yaml_dump(cfg, f)
 
         proc = subprocess.Popen([mihomo_bin, "-d", str(tmp), "-f", str(cfg_file)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
