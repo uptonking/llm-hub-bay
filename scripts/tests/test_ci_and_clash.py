@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import sys
 import tempfile
 from importlib.util import module_from_spec, spec_from_file_location
@@ -121,7 +122,7 @@ def main() -> int:
         }
         cfg_file.write_text(yaml.safe_dump(copy.deepcopy(seed), sort_keys=False))
         clash_mod.update_clash_yaml(
-            cfg_file, "/usr/bin/true", cfg["cluster"], hosts_map, proxies, direct_domains, priority_names,
+            cfg_file, shutil.which("true") or "/bin/true", cfg["cluster"], hosts_map, proxies, direct_domains, priority_names,
             surge_map={"Surge-Relay": "bayverge3", "Surge-Relay-Hy2": "bayverge3"},
         )
         updated = yaml.safe_load(cfg_file.read_text())
