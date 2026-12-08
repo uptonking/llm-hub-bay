@@ -38,6 +38,16 @@ def patch_app(app_dir: Path, check_only: bool = False) -> None:
         marker='"junk mail"',
         check_only=check_only,
     )
+    _replace_once(
+        bootstrap,
+        "app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'\n",
+        (
+            "app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'\n"
+            "app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', '').strip().lower() in {'1', 'true', 'yes', 'on'}\n"
+        ),
+        marker='SESSION_COOKIE_SECURE',
+        check_only=check_only,
+    )
 
     # 2. Extend /api/outlook/send-mail (and add /api/mail/send alias) to support active IMAP accounts via SMTP
     routes_mail = app_dir / 'outlook_web/segments/05_routes_refresh_mail.py'

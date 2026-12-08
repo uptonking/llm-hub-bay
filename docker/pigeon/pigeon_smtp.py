@@ -104,7 +104,7 @@ def append_to_sent_folder(
         if create_imap_connection_fn is not None:
             conn = create_imap_connection_fn(imap_host, imap_port, proxy_url)
         else:
-            conn = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=15)
+            conn = imaplib.IMAP4_SSL(imap_host, imap_port, ssl_context=ssl.create_default_context(), timeout=15)
         sock = getattr(conn, 'sock', None)
         if sock is not None:
             cur_timeout = sock.gettimeout()
@@ -174,6 +174,8 @@ def send_imap_account_smtp_mail(
     payload, validation_error = normalize_payload_fn(recipients, subject, body)
     if validation_error or not payload:
         return build_error_fn('SMTP_SEND_INVALID_REQUEST', validation_error or '请求参数无效', 400), 400
+    if any(ch in str(payload.get('subject') or '') for ch in ('\r', '\n')):
+        return build_error_fn('SMTP_SEND_INVALID_REQUEST', '邮件主题不能包含换行符', 400), 400
 
     try:
         smtp_cfg = resolve_imap_smtp_settings(account)
