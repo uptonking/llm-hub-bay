@@ -26,12 +26,27 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _open_with_retry(req: urllib.request.Request, opener: Any, timeout: float = 10, attempts: int = 3) -> Any:
+    last_exc: Exception | None = None
+    for idx in range(attempts):
+        try:
+            return opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
+            last_exc = exc
+            if idx + 1 < attempts:
+                time.sleep(0.5)
+    assert last_exc is not None
+    raise last_exc
+
+
 def check_https(name: str, url: str) -> tuple[str, bool, str]:
     t0 = time.monotonic()
     req = urllib.request.Request(url, method="GET", headers=UA_HEADER)
     opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
     try:
-        with opener.open(req, timeout=10) as resp:
+        with _open_with_retry(req, opener, timeout=10) as resp:
             code = resp.getcode()
             return name, 200 <= code < 400, f"HTTP {code} ({time.monotonic() - t0:.2f}s) {url}"
     except urllib.error.HTTPError as exc:
@@ -44,7 +59,7 @@ def _fetch_text(url: str, follow_redirects: bool = True) -> tuple[int, dict[str,
     req = urllib.request.Request(url, method="GET", headers=UA_HEADER)
     opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler() if follow_redirects else _NoRedirect())
     try:
-        with opener.open(req, timeout=10) as resp:
+        with _open_with_retry(req, opener, timeout=10) as resp:
             return resp.getcode(), {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read().decode("utf-8", errors="replace")
@@ -262,6 +277,15 @@ def check_node(
             f"ss -ulnH '( sport = :{hy2_port} )' | grep -q . || {{ echo 'MISSING_HY2:{hy2_port}'; exit 1; }};"
             f"[ \"$(docker inspect -f '{{{{.Config.User}}}}' {cname}-proxy-hy2)\" = '0:{proxy_gid}' ] || {{ echo 'BAD_HY2_GID'; exit 1; }};"
         )
+    pigeon_svc = cluster_cfg["services"].get("pigeon", {})
+    mail_svc = cluster_cfg["services"].get("mail", {})
+    pigeon_mail_checks = ""
+    if pigeon_svc.get("enabled") and mail_svc.get("enabled") and node == pigeon_svc.get("node"):
+        mail_fqdn = f"{mail_svc['subdomain']}.{cluster_cfg['cluster']['domain']}"
+        pigeon_mail_checks = " ".join(
+            f"timeout 4 bash -c '</dev/tcp/{mail_fqdn}/{p}' 2>/dev/null || {{ echo 'PIGEON_MAIL_BLOCKED:{p}'; exit 1; }};"
+            for p in (465, 587, 993)
+        )
     script = (
         "set -e;"
         f"ip link show {ts_if} >/dev/null;"
@@ -275,6 +299,7 @@ def check_node(
         "df_pct=$(df -P / | awk 'NR==2 {gsub(\"%\",\"\",$5); print $5}');"
         "[ \"$df_pct\" -lt 85 ] || { echo \"HIGH_DISK:${df_pct}%\"; exit 1; };"
         f"{port_checks}"
+        f"{pigeon_mail_checks}"
         f"cnt=$(docker ps -q --filter 'name={cname}-' | wc -l | tr -d ' ');"
         "echo \"containers=${cnt} disk=${df_pct}%\""
     )

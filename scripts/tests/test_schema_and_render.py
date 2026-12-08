@@ -128,6 +128,20 @@ def main() -> int:
     )
     assert "/var/run/docker.sock" not in pigeon_compose_raw
     assert "extra_hosts" not in pigeon_compose_raw
+    assert 'SESSION_COOKIE_SECURE: "true"' in pigeon_compose_raw
+
+    mail_env_raw = env.from_string((ROOT / "stacks/mail/.env.j2").read_text()).render(
+        mail=dummy_sec["mail"],
+        services=alt["services"],
+        node_endpoints=dummy_ep,
+    )
+    assert f"PIGEON_NODE_IP={dummy_ep[alt['services']['pigeon']['node']]['public_ip']}" in mail_env_raw
+    mail_compose_raw = env.from_string((ROOT / "stacks/mail/compose.yml.j2").read_text()).render(
+        cluster=alt["cluster"],
+        services=alt["services"],
+        images=imgs,
+    )
+    assert "PIGEON_NODE_IP" in mail_compose_raw
 
     print("OK: schema, dynamic inventory, domain swap, and Compose caps/healthchecks passed.")
     return 0

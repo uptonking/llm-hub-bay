@@ -23,6 +23,7 @@ services:
       MAILER_SITE: https://{{ services.mail.subdomain }}.{{ cluster.domain }}
       MAILER_DOMAIN: {{ cluster.domain }}
       MAILER_HOSTNAME: {{ services.mail.subdomain }}.{{ cluster.domain }}
+      PIGEON_NODE_IP: ${PIGEON_NODE_IP:-}
     volumes:
       - /opt/{{ cluster.name }}/data/mail/data:/var/lib/stalwart/data
       - /opt/{{ cluster.name }}/data/mail/config:/etc/stalwart

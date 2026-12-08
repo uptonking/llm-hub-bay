@@ -86,12 +86,18 @@ reload_tls_certs() {
 			sleep 2
 		done
 		ensure_tls_cert
+		if [ "$CERT_CHANGED" -eq 1 ]; then
+			reload_tls_certs
+		fi
 		LRESP=$(jmap_call '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:NetworkListener/get",{"accountId":"d333333"},"0"]]}')
 		if ! printf '%s' "$LRESP" | grep -q '"name":"submission"'; then
 			jmap_call '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:NetworkListener/set",{"accountId":"d333333","create":{"sub587":{"name":"submission","protocol":"smtp","bind":{"[::]:587":true},"useTls":true,"tlsImplicit":false,"maxConnections":300}}},"0"]]}' >/dev/null
 		fi
 		ensure_allow_net "172.16.0.0/12" "proxy-net"
 		ensure_allow_net "{{ cluster.tailscale.cidr_v4 }}" "ts-net"
+		if [ -n "${PIGEON_NODE_IP:-}" ]; then
+			ensure_allow_net "${PIGEON_NODE_IP}/32" "pigeon-node"
+		fi
 	fi
 
 	while true; do

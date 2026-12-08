@@ -125,6 +125,7 @@ def test_rendered_bash_templates() -> None:
     res_mail = subprocess.run(["sh", "-n"], input=mail_ep_rendered, text=True, capture_output=True, check=False)
     assert res_mail.returncode == 0, f"sh -n failed for stacks/mail/entrypoint.sh.j2: {res_mail.stderr}"
     assert "ReloadTlsCertificates" in mail_ep_rendered
+    assert "PIGEON_NODE_IP" in mail_ep_rendered
 
 
 def main() -> int:
