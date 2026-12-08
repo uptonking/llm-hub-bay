@@ -20,6 +20,36 @@
         or (ansible_run_tags | intersect(['firewall', 'caddy', 'headscale', 'tailscale', 'proxy', 'mail']) | length > 0)
       tags: [always]
 
+    - name: Reconcile local boot recovery script with active services
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/host_base/templates/recover.sh.j2"
+        dest: "/usr/local/sbin/{{ cluster.name }}-recover"
+        mode: "0700"
+      when: >-
+        'all' in ansible_run_tags
+        or (
+          ansible_run_tags
+          | intersect(['recover_script', 'apps', 'core', 'data', 'caddy', 'proxy', 'beszel', 'status', 'woodpecker', 'headscale'])
+          | length > 0
+        )
+        or (
+          services | dict2items
+          | map(attribute='key')
+          | intersect(ansible_run_tags)
+          | length > 0
+        )
+      tags: [always]
+
+    - name: Reconcile local cert sync script
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../roles/host_base/templates/cert-sync.sh.j2"
+        dest: "/usr/local/sbin/{{ cluster.name }}-cert-sync"
+        mode: "0700"
+      when: >-
+        'all' in ansible_run_tags
+        or (ansible_run_tags | intersect(['cert_sync', 'caddy', 'proxy', 'mail', 'headscale']) | length > 0)
+      tags: [always]
+
     - name: Reconcile worker Caddy before leader route cutover
       ansible.builtin.include_role:
         name: caddy

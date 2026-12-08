@@ -80,6 +80,7 @@ def main() -> int:
     # CI tag mapping
     ci_mod = load_mod("ci_select_tags", "scripts/ci-select-tags.py")
     assert ci_mod.select_tags(["stacks/outline/compose.yml.j2"]) == "caddy_routes,outline"
+    assert ci_mod.select_tags(["stacks/pigeon/compose.yml.j2"]) == "caddy_routes,pigeon"
     assert ci_mod.select_tags(["stacks/postgres/compose.yml.j2"]) == "postgres"
     assert ci_mod.select_tags(["roles/headscale/tasks/main.yml"]) == "caddy_routes,headscale"
     assert ci_mod.select_tags(["roles/tailscale/tasks/main.yml"]) == "all,tailscale"

@@ -17,7 +17,7 @@ Ansible + `uv` + SOPS/`age` + Self-Hosted Headscale/Tailscale + Docker Compose v
 | `bayworker_2` | `firevps-la-2g` (~2 GiB) | `bayverge2`, `bayverge2-hy2` | Worker Caddy, Beszel Agent, `redis` (bound strictly to `tailscale_ip:6379`), `gtea` (Gitea + OIDC) |
 | `bayworker_3` | `readydedis-la-2g` (~2 GiB) | `bayverge3`, `bayverge3-hy2` | Worker Caddy, Beszel Agent, `aichorouter` (`new-api`), `cpapi`, `cpamp` |
 | `bayworker_4` | `vpsnerds-jp-1g` (~1 GiB) | `bayverge4`, `bayverge4-hy2` | Worker Caddy, Beszel Agent, `mail` (Stalwart Mail: direct `25,443,465,587,993,4190/tcp`) |
-| `bayworker_5` | `dedirock-la-3g` (~3 GiB) | `bayverge5`, `bayverge5-hy2` | Worker Caddy, Beszel Agent, `outline` (Outline Wiki + OIDC), `filer` (FileBrowser + OIDC) |
+| `bayworker_5` | `dedirock-la-3g` (~3 GiB) | `bayverge5`, `bayverge5-hy2` | Worker Caddy, Beszel Agent, `outline` (Outline Wiki + OIDC), `filer` (FileBrowser + OIDC), `pigeon` (outlookEmail) |
 | `bayworker_6` | `hostodo-la-1.5g` (~1.5 GiB) | `bayverge6`, `bayverge6-hy2` | Worker Caddy, Beszel Agent, `aichor` (Paseo + bundled coding agent CLIs) |
 
 ## Day-2 Operations

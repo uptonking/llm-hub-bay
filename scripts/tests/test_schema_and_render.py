@@ -63,7 +63,7 @@ def main() -> int:
     env = jinja2.Environment()
     for tmpl_path in ("roles/caddy/templates/Caddyfile.leader.j2", "roles/caddy/templates/Caddyfile.worker.j2"):
         rendered = env.from_string((ROOT / tmpl_path).read_text()).render(
-            inventory_hostname="bayworker_3",
+            inventory_hostname="bayworker_5" if "worker" in tmpl_path else "bayworker_3",
             cluster=alt["cluster"],
             nodes=alt["nodes"],
             node_endpoints=dummy_ep,
@@ -74,6 +74,8 @@ def main() -> int:
         assert cfg["cluster"]["domain"] not in rendered, f"Hardcoded domain leaked in {tmpl_path}"
         assert "swap-test.example.org" in rendered, f"Swapped domain missing in {tmpl_path}"
         assert "protocols h1 h2" in rendered, f"Caddy HTTP/3 guard missing in {tmpl_path}"
+        if "worker" in tmpl_path:
+            assert "pigeon.swap-test.example.org" in rendered, "pigeon missing in worker Caddyfile"
 
     dummy_sec = {
         "deploy_ssh": {"private_key": "k", "public_key": "p"},
@@ -90,6 +92,7 @@ def main() -> int:
         "mail": {"admin_password": "p"},
         "woodpecker": {"agent_secret": "a", "github_client": "c", "github_secret": "s"},
         "aichor": {"password": "p"},
+        "pigeon": {"secret_key": "s", "login_password": "p"},
     }
     templates = list((ROOT / "stacks").glob("*/compose.yml.j2")) + list((ROOT / "roles").glob("*/templates/*compose.yml.j2"))
     for yml_tmpl in templates:
@@ -116,6 +119,15 @@ def main() -> int:
                 env_map = svc_def.get("environment") or {}
                 has_hc = "healthcheck" in svc_def or str(env_map.get("X_AUTHELIA_HEALTHCHECK", "")).lower() == "true"
                 assert has_hc, f"{yml_tmpl.name}:{svc_name} ({host}) missing healthcheck"
+
+    pigeon_compose_raw = env.from_string((ROOT / "stacks/pigeon/compose.yml.j2").read_text()).render(
+        cluster=alt["cluster"],
+        node_endpoints=dummy_ep,
+        services=alt["services"],
+        images=imgs,
+    )
+    assert "/var/run/docker.sock" not in pigeon_compose_raw
+    assert "extra_hosts" not in pigeon_compose_raw
 
     print("OK: schema, dynamic inventory, domain swap, and Compose caps/healthchecks passed.")
     return 0
