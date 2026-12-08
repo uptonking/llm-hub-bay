@@ -139,6 +139,14 @@ def patch_app(app_dir: Path, check_only: bool = False) -> None:
         check_only=check_only,
         required=False,
     )
+    _replace_once(
+        emails_js,
+        "                message: String(error.message || '邮件提交失败，请检查收件人和账号状态后重试'),",
+        "                message: String(error.message || (responseStatus >= 500 ? `邮件提交失败（HTTP ${responseStatus}），请检查发信服务状态后重试` : '邮件提交失败，请检查收件人和账号状态后重试')),",
+        marker="responseStatus >= 500 ?",
+        check_only=check_only,
+        required=False,
+    )
 
     # 4. Update Compose button title (best-effort, non-fatal if upstream wording changes)
     layout_html = app_dir / 'templates/partials/index/layout.html'
